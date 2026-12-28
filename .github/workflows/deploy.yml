@@ -1,0 +1,122 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - README.md
+      - SECURITY.md
+      - LICENSE
+      - .github/copilot-instructions.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Deploy to test
+    runs-on: ubuntu-latest
+    environment: test
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        # Adds pipefail, so a failure inside a pipeline fails the step.
+        shell: bash
+    env:
+      # Read by infra/params/test.bicepparam.
+      RESOURCE_PREFIX: ${{ vars.RESOURCE_PREFIX }}
+      USERS_GROUP_ID: ${{ vars.USERS_GROUP_ID }}
+      IT_STAFF_GROUP_ID: ${{ vars.IT_STAFF_GROUP_ID }}
+      DOCS_STORAGE_ACCOUNT_ID: ${{ vars.DOCS_STORAGE_ACCOUNT_ID }}
+      DOCS_CONTAINER_ALL: ${{ vars.DOCS_CONTAINER_ALL || 'policies-and-operational-procedures' }}
+      DOCS_CONTAINER_IT: ${{ vars.DOCS_CONTAINER_IT || 'it-staff-documents' }}
+      ZAMMAD_MCP_URL: ${{ vars.ZAMMAD_MCP_URL }}
+      # Bootstrap also stores identifiers as secrets. Referencing them makes the runner mask them in public logs.
+      MASK_AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      MASK_AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      MASK_AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      MASK_CONTAINER_REGISTRY_NAME: ${{ secrets.CONTAINER_REGISTRY_NAME }}
+      MASK_ENTRA_CLIENT_ID: ${{ secrets.ENTRA_CLIENT_ID }}
+      MASK_USERS_GROUP_ID: ${{ secrets.USERS_GROUP_ID }}
+      MASK_IT_STAFF_GROUP_ID: ${{ secrets.IT_STAFF_GROUP_ID }}
+      MASK_DOCS_STORAGE_ACCOUNT_ID: ${{ secrets.DOCS_STORAGE_ACCOUNT_ID }}
+      MASK_ZAMMAD_MCP_URL: ${{ secrets.ZAMMAD_MCP_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check settings
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          HAS_ZAMMAD_TOKEN: ${{ secrets.ZAMMAD_MCP_TOKEN != '' }}
+        run: |
+          missing=()
+          for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID RESOURCE_PREFIX USERS_GROUP_ID IT_STAFF_GROUP_ID; do
+            [[ -n ${!name} ]] || missing+=("$name")
+          done
+          if ((${#missing[@]})); then
+            echo "::error::Missing test environment variables: ${missing[*]}. Run scripts/bootstrap first."
+            exit 1
+          fi
+          if [[ -n $ZAMMAD_MCP_URL && $HAS_ZAMMAD_TOKEN != true ]]; then
+            echo "::error::Set the ZAMMAD_MCP_TOKEN secret, or clear ZAMMAD_MCP_URL to deploy without ticket tools."
+            exit 1
+          fi
+
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install Bicep
+        run: |
+          # Without this, az uses the runner's preinstalled Bicep instead of the pinned one.
+          az config set bicep.use_binary_from_path=false --only-show-errors
+          az bicep install --version v0.50.24
+          az bicep version
+
+      # Logs are public, so only change types and resource types are printed, never property values.
+      - name: What-if
+        env:
+          ZAMMAD_MCP_TOKEN: ${{ secrets.ZAMMAD_MCP_TOKEN }}
+        run: |
+          az deployment group what-if --resource-group "rg-$RESOURCE_PREFIX-test" \
+            --parameters infra/params/test.bicepparam --no-pretty-print --only-show-errors > "$RUNNER_TEMP/whatif.json"
+          # Unresolved IDs are expressions such as [extensionResourceId(scope, type, name)].
+          jq -r '.changes[]
+            | .resourceId as $id
+            | (if $id | startswith("[") then $id | split(", ")[1] // "?" | gsub("[^A-Za-z./]"; "")
+               else ($id | split("/providers/") | last | split("/")) as $p
+                 | [$p[0], (range(1; $p | length; 2) | $p[.])] | join("/")
+               end) as $type
+            | "\(.changeType) \($type)"' \
+            "$RUNNER_TEMP/whatif.json" | sort | uniq -c
+
+      - name: Deploy
+        env:
+          ZAMMAD_MCP_TOKEN: ${{ secrets.ZAMMAD_MCP_TOKEN }}
+        run: |
+          az deployment group create --resource-group "rg-$RESOURCE_PREFIX-test" \
+            --name "deploy-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --parameters infra/params/test.bicepparam \
+            --query properties.outputs --only-show-errors --output json > "$RUNNER_TEMP/outputs.json"
+
+      - name: Check sample document storage
+        if: vars.DOCS_STORAGE_ACCOUNT_ID == ''
+        run: |
+          if [[ $(jq -r .sampleStorageNetworkAccess.value "$RUNNER_TEMP/outputs.json") != Enabled ]]; then
+            echo "::error::An Azure Policy turned off public network access on the sample storage account, so" \
+              "source links can't open. Set DOCS_STORAGE_ACCOUNT_ID to an account your users can reach."
+            exit 1
+          fi

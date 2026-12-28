@@ -1,9 +1,9 @@
 # IT-Support-Agent
 This repository contains the code for the IT support agent, the running example in my book on Forward Deployed Engineering (Packt). The agent helps employees resolve common IT issues in a portal chat. It answers questions with a link to the source and creates a ticket only after the user confirms the details.
 
-> **Status: under construction.** The repository has the bootstrap scripts and CI. The application,
-> the agent and the deployment workflows aren't here yet, so there is nothing to chat with. The
-> design is in [docs/PLAN.md](docs/PLAN.md).
+> **Status: under construction.** The repository has the bootstrap scripts, CI and a workflow that
+> deploys the Azure infrastructure to test. The application and the agent aren't here yet, so there
+> is nothing to chat with. The design is in [docs/PLAN.md](docs/PLAN.md).
 
 ## Target architecture
 
@@ -80,7 +80,22 @@ Assigning groups to an app needs Microsoft Entra ID P1. Without it, use `-SkipGr
 
 6. **Add people** to the `…-users` and `…-it-staff` groups that bootstrap names when it finishes.
 
+7. **Deploy.** Pushing to `main` runs the **Deploy** workflow; you can also start it from the
+   **Actions** tab. It previews the changes with what-if and then deploys the test environment.
+
 Rerunning bootstrap is safe: it creates what is missing and updates what differs.
+
+### Logs are public
+
+Anyone can read the workflow logs of a public repository, and GitHub masks secrets but not
+variables. Bootstrap therefore also stores identifiers (IDs, registry, storage account and Zammad
+URL) as environment secrets with the same names, and the workflows print only change types and
+resource types from what-if. If you change one of those variables by hand, rerun bootstrap.
+
+### Deploy without Zammad
+
+Leave `-ZammadMcpUrl` out and don't set `ZAMMAD_MCP_TOKEN`. The deployment then creates no ticket
+connection. A URL without a token stops the deployment, so tickets are never disabled by accident.
 
 ### Bootstrap options
 
@@ -116,14 +131,38 @@ Rerunning bootstrap is safe: it creates what is missing and updates what differs
 The container registry is billed from the moment it exists (about $5 a month). The full solution is
 estimated at $190–230 a month, mostly Azure AI Search; see [docs/PLAN.md](docs/PLAN.md#10-estimated-monthly-cost).
 
+### What the Deploy workflow creates
+
+In the test resource group: a Foundry account and project with a content filter and two model
+deployments, Azure AI Search (Basic, keys disabled), a storage account for pending ticket
+confirmations, Application Insights and the project connections.
+
+The confirmations storage account sits in a [network security
+perimeter](https://learn.microsoft.com/en-us/azure/private-link/network-security-perimeter-concepts)
+that admits only managed identities from your subscription. This also works in subscriptions where
+a policy turns off public network access on storage accounts.
+
+### Organization policies on storage
+
+Some organizations have an Azure Policy that turns off public network access whenever a storage
+account is created or updated. Users open source links with their own sign-in, so the document
+storage must be reachable by them:
+
+- **Sample documents** (no `DOCS_STORAGE_ACCOUNT_ID`): the workflow fails with an explanation if
+  the policy turned access off. Use an existing account that your users can reach.
+- **Existing storage account:** the pipeline never changes the account. Changing it yourself
+  triggers such a policy, so check its network settings afterwards.
+
 ## Preview dependencies
 
 | Used now | Version |
 |---|---|
 | `Microsoft.Insights/diagnosticSettings` API | `2021-05-01-preview` |
+| Foundry IQ knowledge base MCP endpoint (configured in a project connection) | `2026-11-01-preview` |
+| `RemoteTool` project connections | ARM `2026-11-01` |
 
-The finished solution will also depend on preview features of Foundry and Azure AI Search; they are
-listed in [docs/PLAN.md](docs/PLAN.md#6-infrastructure).
+The finished solution will also depend on preview features of Foundry agents; they are listed in
+[docs/PLAN.md](docs/PLAN.md#6-infrastructure).
 
 ## Troubleshooting
 
@@ -135,12 +174,15 @@ listed in [docs/PLAN.md](docs/PLAN.md#6-infrastructure).
 | Group assignment fails | Your tenant lacks Entra ID P1; rerun with `-SkipGroupAssignment` |
 | "Resource group … already exists and doesn't belong to this repository" | Choose another `-Prefix` |
 | "Uses a custom OIDC subject template" | Bootstrap supports only GitHub's default subject claim |
+| Deploy fails with "Missing test environment variables" | Run bootstrap for this repository |
+| Deploy fails on model quota | Request quota, or choose another `-Location` and rerun bootstrap with a new `-Prefix` |
 
 ## Cleanup
 
 Until the destroy workflow exists, remove by hand what bootstrap created:
 
-1. Delete the three `rg-<prefix>-*` resource groups.
+1. Delete the three `rg-<prefix>-*` resource groups, then purge the soft-deleted Foundry account
+   (`az cognitiveservices account purge`) if you plan to deploy the same names again.
 2. Delete the two app registrations and two groups in Entra ID. To run bootstrap again with the same
    prefix, also permanently delete them from **Deleted applications** and **Deleted groups**.
 3. If you used `-GrantExistingStorageAccess`, remove those role assignments from your storage

@@ -49,14 +49,24 @@ jobs:
           $findings | Format-Table -AutoSize -Wrap
           if ($findings) { exit 1 }
       - name: Bicep build and lint
+        env:
+          # Placeholder values, only so the parameter files compile.
+          RESOURCE_PREFIX: cicheck
+          USERS_GROUP_ID: 00000000-0000-0000-0000-000000000000
+          IT_STAFF_GROUP_ID: 00000000-0000-0000-0000-000000000000
         run: |
+          # Without this, az uses the runner's preinstalled Bicep instead of the pinned one.
+          az config set bicep.use_binary_from_path=false --only-show-errors
           az bicep install --version v0.50.24
+          az bicep version
           status=0
-          for file in infra/*.bicep; do
-            az bicep build --file "$file" --stdout > /dev/null 2> "$RUNNER_TEMP/bicep.log" || status=1
+          check() {
+            az bicep "$1" --file "$2" --stdout > /dev/null 2> "$RUNNER_TEMP/bicep.log" || status=1
             cat "$RUNNER_TEMP/bicep.log"
             if grep -q 'Warning ' "$RUNNER_TEMP/bicep.log"; then status=1; fi
-          done
+          }
+          for file in infra/*.bicep; do check build "$file"; done
+          for file in infra/params/*.bicepparam; do check build-params "$file"; done
           exit "$status"
 
   test:

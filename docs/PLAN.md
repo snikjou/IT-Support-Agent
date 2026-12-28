@@ -11,6 +11,9 @@
 | Entra objects are declared with the Microsoft Graph Bicep extension 1.0.0 | Declarative and safe to rerun |
 | The backend uses the signed-in user's delegated tokens from the authorization code flow, not on-behalf-of | The backend is the signed-in client, so no token exchange is needed |
 | Bootstrap doesn't create the two test users yet | It will be decided with the permission tests in Phase 4 |
+| The confirmations storage account is in a network security perimeter (Phase 3) | An organization policy turned off its public network access; the perimeter admits this subscription's managed identities and needs no exemption |
+| Sample-document mode stops with an error where such a policy applies (Phase 3) | Users open source links with their own token, which the perimeter doesn't admit |
+| Bootstrap also stores identifiers as environment secrets (Phase 3) | GitHub masks secrets, not variables, in public logs |
 
 ## 1. Summary
 
@@ -175,6 +178,8 @@ The Zammad token enters Bicep only as a `@secure()` parameter. Phase 3 checks th
 | AI Search knowledge source and base REST API | `2026-10-01` (GA) |
 | Knowledge base MCP endpoint | `2026-11-01-preview` |
 | Project connections (ARM) | `2026-11-01` |
+| Network security perimeter (ARM) | `2026-05-01` |
+| Bicep CLI | `0.50.24` |
 | Agents REST API | `v1`; exact `azure-ai-projects` 2.x release pinned in Phase 5 |
 | `gpt-5.4-mini` | `2026-03-17` (retires 2027-09-21) |
 | `text-embedding-3-large` | version 1 |
@@ -224,7 +229,8 @@ Without test users the gate fails closed. Forks that use their own documents rep
   copilot-instructions.md, dependabot.yml
 infra/
   foundation.bicep, main.bicep
-  modules/            foundry, search, storage, monitoring, registry, app, connections, roles
+  modules/            foundry, search, app-storage, documents, monitoring, connections,
+                      environment, shared (the app module comes in Phase 6)
   params/             test.bicepparam, prod.bicepparam
 scripts/              bootstrap.ps1, bootstrap.sh, deploy_knowledge.py, deploy_agent.py,
                       load_samples.py, smoke_test.py, destroy.py
@@ -264,6 +270,7 @@ A question costs about $0.01 and a full evaluation about $5. AI Search bills whi
 | Identifiers leaking into public logs | Masking, trimmed output, no content in artifacts |
 | Preview APIs change | Pinned versions and smoke tests |
 | Existing storage and subscription are shared with unrelated resources | New resource groups only; destroy checks tags |
+| A policy that disables storage public access applies on every account write | The pipeline never writes an existing account; its network settings are checked after any change to it |
 | The Zammad MCP server is licensed FSL-1.1-ALv2, not an open-source licence | Not redistributed; the README says so |
 | One replica: restarts sign users out | Accepted for Sprint 1 |
 | This workstation has no Docker or PowerShell 7 | Images build in Actions; PowerShell 7 and macOS are reported as untested unless CI covers them |

@@ -137,6 +137,10 @@ def gh_api(state, args, changed):
         return {".use_default": "true", ".sub_claim_prefix": state["subjectPrefix"]}[query]
     if path.endswith("/actions/permissions"):
         return "true"
+    variables = re.fullmatch(r"repos/[^/]+/[^/]+/environments/(\w+)/variables\?per_page=30", path)
+    if variables:
+        items = state["variables"].get(variables.group(1), {}).items()
+        return "\n".join(f"{name}\t{value}" for name, value in items)
     if path.endswith("/private-vulnerability-reporting"):
         state["privateReporting"] = True
         return ""
@@ -178,10 +182,11 @@ def gh(state, args, changed):
         return {"nameWithOwner": state["repository"], "viewerPermission": "ADMIN"}[field]
     if args[0] == "api":
         return gh_api(state, args[1:], changed)
-    if args[:2] == ["variable", "set"]:
+    if args[:2] in (["variable", "set"], ["secret", "set"]):
+        kind = args[0]
         environment, name, value = option(args, "--env"), args[2], option(args, "--body")
-        state["variables"].setdefault(environment, {})[name] = value
-        changed(["set variable", environment, name, value])
+        state[f"{kind}s"].setdefault(environment, {})[name] = value
+        changed([f"set {kind}", environment, name, value])
         return ""
     raise Failure(f"unexpected gh command: {args}")
 
