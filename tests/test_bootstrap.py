@@ -92,6 +92,7 @@ class Sandbox:
                 "deployments": {},
                 "environments": {},
                 "variables": {},
+                "secrets": {},
                 "privateReporting": False,
                 "dependencyGraph": False,
                 "calls": [],
@@ -202,10 +203,26 @@ def test_second_run_changes_nothing(sandbox, shell):
     succeed(sandbox.run(shell, **options))
     after = sandbox.state()
 
-    repeated = {"deploy", "set variable"}  # idempotent upserts with unchanged content
+    repeated = {"deploy", "set variable", "set secret"}  # idempotent upserts with unchanged content
     assert {change[0] for change in after["changes"]} <= repeated
-    for key in ("groups", "environments", "variables", "deployments", "containers"):
+    for key in ("groups", "environments", "variables", "secrets", "deployments", "containers"):
         assert after[key] == before[key], key
+
+
+def test_identifiers_set_earlier_are_still_masked(sandbox, shell):
+    succeed(sandbox.run(shell, zammad="https://zammad.example.com/mcp"))
+    state = sandbox.state()
+    state["secrets"] = {}
+    sandbox.save(state)
+
+    succeed(sandbox.run(shell))
+
+    for stage, secrets in sandbox.state()["secrets"].items():
+        variables = sandbox.state()["variables"][stage]
+        assert secrets["ZAMMAD_MCP_URL"] == "https://zammad.example.com/mcp"
+        assert secrets["AZURE_SUBSCRIPTION_ID"] == variables["AZURE_SUBSCRIPTION_ID"]
+        assert "RESOURCE_PREFIX" not in secrets
+    assert set(sandbox.state()["secrets"]) == {"test", "prod"}
 
 
 def test_rerun_keeps_reviewers_added_by_hand(sandbox, shell):

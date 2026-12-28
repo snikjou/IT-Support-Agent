@@ -45,6 +45,11 @@ $providers = @(
 )
 # Resource apps whose delegated permissions the web app requests.
 $resourceApps = @('18a66f5f-dbdf-4c17-9dd7-1634712a9cbe', 'e406a681-f3d4-42a8-90b6-c2b029497af1')
+# Variables that identify your tenant or resources. Each also becomes a secret, so workflow logs mask it.
+$maskedNames = @(
+    'AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'CONTAINER_REGISTRY_NAME', 'ENTRA_CLIENT_ID',
+    'USERS_GROUP_ID', 'IT_STAFF_GROUP_ID', 'DOCS_STORAGE_ACCOUNT_ID', 'ZAMMAD_MCP_URL'
+)
 $stages = @('test', 'prod')
 
 function Invoke-Az {
@@ -327,6 +332,12 @@ Creates or updates:
         foreach ($name in $variables.Keys) {
             # Values that weren't passed keep whatever the environment already has.
             if ($variables[$name]) { Invoke-Gh variable set $name --env $stage --repo $Repository --body $variables[$name] | Out-Null }
+        }
+        # Logs of a public repository are public, and only secrets are masked there, so identifiers get a secret copy.
+        $current = (Invoke-Gh api --paginate "$environment/variables?per_page=30" --jq '.variables[] | [.name, .value] | @tsv') -split "`r?`n"
+        foreach ($line in $current) {
+            $name, $value = $line -split "`t", 2
+            if ($maskedNames -contains $name -and $value) { Invoke-Gh secret set $name --env $stage --repo $Repository --body $value | Out-Null }
         }
     }
     if (-not (Test-Cli 'gh' @('api', '--method', 'PUT', "repos/$Repository/private-vulnerability-reporting"))) {

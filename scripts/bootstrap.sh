@@ -31,6 +31,11 @@ providers=(
 )
 # Resource apps whose delegated permissions the web app requests.
 resource_apps=(18a66f5f-dbdf-4c17-9dd7-1634712a9cbe e406a681-f3d4-42a8-90b6-c2b029497af1)
+# Variables that identify your tenant or resources. Each also becomes a secret, so workflow logs mask it.
+masked_names=(
+  AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID CONTAINER_REGISTRY_NAME ENTRA_CLIENT_ID
+  USERS_GROUP_ID IT_STAFF_GROUP_ID DOCS_STORAGE_ACCOUNT_ID ZAMMAD_MCP_URL
+)
 stages=(test prod)
 
 die() {
@@ -378,6 +383,13 @@ for stage in "${stages[@]}"; do
       gh variable set "${pair%%=*}" --env "$stage" --repo "$repo" --body "${pair#*=}" >/dev/null
     fi
   done
+  # Logs of a public repository are public, and only secrets are masked there, so identifiers get a secret copy.
+  current=$(ghq api --paginate "$environment/variables?per_page=30" --jq '.variables[] | [.name, .value] | @tsv')
+  while IFS=$'\t' read -r name value; do
+    if [[ " ${masked_names[*]} " == *" $name "* && -n $value ]]; then
+      gh secret set "$name" --env "$stage" --repo "$repo" --body "$value" >/dev/null </dev/null
+    fi
+  done <<<"$current"
 done
 if ! gh api --method PUT "repos/$repo/private-vulnerability-reporting" >/dev/null 2>&1; then
   echo 'Warning: could not enable private vulnerability reporting. Enable it under Settings > Code security.' >&2
