@@ -93,6 +93,7 @@ class Sandbox:
                 "environments": {},
                 "variables": {},
                 "privateReporting": False,
+                "dependencyGraph": False,
                 "calls": [],
                 "changes": [],
             }
@@ -188,6 +189,7 @@ def test_first_run_configures_azure_entra_and_github(sandbox, shell):
     # Without the flag, the existing storage account is only read.
     assert state["containers"] == [ALL_DOCS]
     assert "it-support-itsupport-storage-access" not in deployments
+    assert state["dependencyGraph"], "CI's dependency review needs it"
 
 
 def test_second_run_changes_nothing(sandbox, shell):

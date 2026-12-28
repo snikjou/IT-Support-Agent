@@ -140,6 +140,9 @@ def gh_api(state, args, changed):
     if path.endswith("/private-vulnerability-reporting"):
         state["privateReporting"] = True
         return ""
+    if path.endswith("/vulnerability-alerts"):
+        state["dependencyGraph"] = True
+        return ""
     match = re.fullmatch(
         r"repos/[^/]+/[^/]+/environments/(\w+)(/deployment-branch-policies)?", path
     )

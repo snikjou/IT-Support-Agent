@@ -231,7 +231,7 @@ Creates or updates:
           a container registry, Log Analytics and Container Apps environments
   Entra:  app registrations for test and prod (no client secret), a users group and an IT staff group
   GitHub: environments test and prod (prod approver: $reviewer, unless one is already set),
-          environment variables, private vulnerability reporting
+          environment variables, private vulnerability reporting, dependency graph and Dependabot alerts
 
 EOF
 
@@ -381,6 +381,10 @@ for stage in "${stages[@]}"; do
 done
 if ! gh api --method PUT "repos/$repo/private-vulnerability-reporting" >/dev/null 2>&1; then
   echo 'Warning: could not enable private vulnerability reporting. Enable it under Settings > Code security.' >&2
+fi
+# Turns on the dependency graph, which CI's dependency review needs; forks have it off.
+if ! gh api --method PUT "repos/$repo/vulnerability-alerts" >/dev/null 2>&1; then
+  echo 'Warning: could not enable the dependency graph. Enable it under Settings > Code security.' >&2
 fi
 
 cat <<EOF

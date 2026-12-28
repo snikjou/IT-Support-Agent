@@ -41,9 +41,9 @@ Assigning groups to an app needs Microsoft Entra ID P1. Without it, use `-SkipGr
 
 ## Set up your fork
 
-1. **Enable Actions.** On your fork, open the **Actions** tab and enable workflows. Under
-   **Settings > Code security**, also enable the **Dependency graph**, which CI needs to review
-   dependency changes in pull requests.
+1. **Enable Actions.** On your fork, open the **Actions** tab and enable workflows. Forks also
+   have the Dependency graph off, which CI needs to review dependency changes in pull requests;
+   bootstrap turns it on.
 2. **Sign in** to the tenant that owns your subscription, and to GitHub:
 
    ```sh
@@ -110,7 +110,8 @@ Rerunning bootstrap is safe: it creates what is missing and updates what differs
 - **Entra ID:** one app registration each for test and production, with no client secret; a users
   group and an IT staff group.
 - **GitHub:** environments `test` and `prod` (production needs approval), both limited to `main`;
-  environment variables; private vulnerability reporting.
+  environment variables; private vulnerability reporting; the dependency graph and Dependabot
+  alerts.
 
 The container registry is billed from the moment it exists (about $5 a month). The full solution is
 estimated at $190–230 a month, mostly Azure AI Search; see [docs/PLAN.md](docs/PLAN.md#10-estimated-monthly-cost).

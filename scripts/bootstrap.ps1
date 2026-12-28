@@ -184,7 +184,7 @@ Creates or updates:
           a container registry, Log Analytics and Container Apps environments
   Entra:  app registrations for test and prod (no client secret), a users group and an IT staff group
   GitHub: environments test and prod (prod approver: $ProdReviewer, unless one is already set),
-          environment variables, private vulnerability reporting
+          environment variables, private vulnerability reporting, dependency graph and Dependabot alerts
 
 "@
 
@@ -331,6 +331,10 @@ Creates or updates:
     }
     if (-not (Test-Cli 'gh' @('api', '--method', 'PUT', "repos/$Repository/private-vulnerability-reporting"))) {
         Write-Warning 'Could not enable private vulnerability reporting. Enable it under Settings > Code security.'
+    }
+    # Turns on the dependency graph, which CI's dependency review needs; forks have it off.
+    if (-not (Test-Cli 'gh' @('api', '--method', 'PUT', "repos/$Repository/vulnerability-alerts"))) {
+        Write-Warning 'Could not enable the dependency graph. Enable it under Settings > Code security.'
     }
 
     Write-Host @"
