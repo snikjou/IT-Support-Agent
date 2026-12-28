@@ -12,8 +12,10 @@
 | The backend uses the signed-in user's delegated tokens from the authorization code flow, not on-behalf-of | The backend is the signed-in client, so no token exchange is needed |
 | Bootstrap doesn't create the two test users yet | It will be decided with the permission tests in Phase 4 |
 | The confirmations storage account is in a network security perimeter (Phase 3) | An organization policy turned off its public network access; the perimeter admits this subscription's managed identities and needs no exemption |
+| Bootstrap creates that perimeter (Phase 3) | Its access rule needs a subscription permission that the deploy identities don't have |
 | Sample-document mode stops with an error where such a policy applies (Phase 3) | Users open source links with their own token, which the perimeter doesn't admit |
-| Bootstrap also stores identifiers as environment secrets (Phase 3) | GitHub masks secrets, not variables, in public logs |
+| Bootstrap also stores identifiers as environment secrets, and the workflow checks this before using them (Phase 3) | GitHub masks secrets, not variables, in public logs |
+| This repository hosts the Zammad MCP server, replacing D2's separate instance | Forks need only a Zammad site and an API token, and the server isn't reachable from the internet |
 
 ## 1. Summary
 
@@ -56,7 +58,7 @@ flowchart LR
   K --> S[(Azure AI Search)]
   S -.->|indexes with search identity| B[(Blob containers<br/>one per audience)]
   A -->|connection token + user assertion| G[Zammad guard<br/>route in the Container App]
-  G -->|X-MCP-User| Z[Zammad MCP server]
+  G -->|X-MCP-User| Z[Zammad MCP server<br/>internal Container App]
   Z --> ZD[(Zammad)]
   W -->|user token: open source files| B
   W -->|metadata-only OpenTelemetry| AI[(Application Insights)]
@@ -96,9 +98,9 @@ flowchart LR
 **Guard MCP server** (a route in the same Container App):
 
 - Exposes only `zammad_list_tickets`, `zammad_get_ticket` and `zammad_create_ticket`, with narrowed arguments (no `customer`, `group` or `tags`), and calls the real server.
-- The Foundry project connection stores `Authorization: Bearer <ZAMMAD_MCP_TOKEN>` and targets the guard. The guard forwards it and stores no Zammad credential.
+- The Foundry project connection stores `Authorization: Bearer <MCP_HTTP_TOKEN>` and targets the guard. Bootstrap generates that token; it isn't a Zammad credential. The guard forwards it. Only the MCP server holds the Zammad API token.
 - Every tool call needs a short-lived assertion (user, audience, expiry) signed by the backend and passed as a structured input templated into a header. The guard sets `X-MCP-User` from it and ignores client values.
-- Lookups return only tickets whose customer is that user, without internal notes. Zammad alone also shows shared-organization tickets, and group tickets to agents.
+- Lookups return only tickets whose customer is that user, without internal notes. Zammad alone also shows shared-organization tickets, and group tickets to agents, so the guard checks the customer itself; tests cover both cases.
 - Creation also needs a single-use nonce and a hash of the exact arguments, issued only after **Confirm**.
 - The agent's `allowed_tools` lists exactly these three. `require_approval` is `always` for create and `never` for list and get.
 
@@ -126,9 +128,9 @@ sequenceDiagram
 - Caveat: Learn advises against passing secrets or tokens as structured inputs. The assertion is neither an Entra nor a Zammad credential, expires in minutes, is bound to one user and is useless without the connection token. Phase 5 checks where it gets recorded.
 - Also rejected: approval on lookups (the caller approves their own), and agent identity "on behalf of user" options that are still in preview.
 
-**Server requirements** ([borgels/mcp-server-zammad](https://github.com/borgels/mcp-server-zammad) v0.8.0, pinned by digest): public HTTPS, `MCP_HTTP_TOKEN`, `ZAMMAD_TRUST_FORWARDED_USER=true`, `ZAMMAD_PROFILE=user`, and a Zammad API token with `admin.user` (needed to act for users, and highly privileged). Each user needs a Zammad account. The pipeline compares the server's `tools/list` with the expected names and schemas.
+**The server** ([borgels/mcp-server-zammad](https://github.com/borgels/mcp-server-zammad) v0.8.0, pinned by digest) runs as a Container App with internal ingress, so only apps in the same environment can reach it. It runs with `ZAMMAD_TRUST_FORWARDED_USER=true` and `ZAMMAD_PROFILE=user`, never with `ZAMMAD_ALLOW_TOKEN_USER`. It holds a Zammad API token with only `admin.user`, needed to act for users; treat it as an administrator password and preferably create it on a dedicated account. Each user needs a Zammad account. The pipeline compares the server's `tools/list` with the expected names and schemas.
 
-**Without Zammad** (`ZAMMAD_MCP_URL` empty): no connection, ticket tools or guard route. The agent says ticketing isn't available.
+**Without Zammad** (`ZAMMAD_URL` empty): no MCP server, connection, ticket tools or guard route. The agent says ticketing isn't available.
 
 ### 4.3 Untrusted content
 
@@ -163,15 +165,15 @@ Documents and ticket text can carry injected instructions, so ownership and conf
 
 ## 6. Infrastructure
 
-- `infra/foundation.bicep`, run by bootstrap: identities, registry, Log Analytics and the Container Apps environment (so the app URL is known for the sign-in redirect).
+- `infra/foundation.bicep`, run by bootstrap: identities, registry, Log Analytics, the network security perimeter and the Container Apps environment (so the app URL is known for the sign-in redirect).
 - `infra/main.bicep`, run by the pipeline: everything else. Parameter files read environment variables, so forks don't edit code.
 - If `DOCS_STORAGE_ACCOUNT_ID` is empty, Bicep creates a storage account with both containers and a script loads fictional sample documents.
 
 | Bicep | Idempotent scripts, and why |
 |---|---|
-| Foundry account and project, model deployments, content filter, Search, storage, monitoring, Container App, role assignments, project connections | Knowledge sources, knowledge base, agent version, sample documents (data-plane only, no ARM resource type); the agent-scoped role assignment (the agent must exist first) |
+| Foundry account and project, model deployments, content filter, Search, storage, monitoring, Container Apps, role assignments, project connections | Knowledge sources, knowledge base, agent version, sample documents (data-plane only, no ARM resource type); the agent-scoped role assignment (the agent must exist first) |
 
-The Zammad token enters Bicep only as a `@secure()` parameter. Phase 3 checks that what-if output and deployment history don't reveal it; if they do, the connection moves to a script.
+The Zammad API token and the MCP server token enter Bicep only as `@secure()` parameters. Phase 3 checks that what-if output and deployment history don't reveal them; if they do, the connection moves to a script.
 
 | Pinned item | Version |
 |---|---|
@@ -183,6 +185,7 @@ The Zammad token enters Bicep only as a `@secure()` parameter. Phase 3 checks th
 | Agents REST API | `v1`; exact `azure-ai-projects` 2.x release pinned in Phase 5 |
 | `gpt-5.4-mini` | `2026-03-17` (retires 2027-09-21) |
 | `text-embedding-3-large` | version 1 |
+| Zammad MCP server | v0.8.0, image pinned by digest |
 
 **Preview dependencies:** knowledge base MCP endpoint, `RemoteTool` project connection and agent guardrails (including tool call and response checks). The status of templated MCP headers will be confirmed in Phase 5. The README will list them all.
 
@@ -194,7 +197,7 @@ The Zammad token enters Bicep only as a `@secure()` parameter. Phase 3 checks th
 - **`deploy.yml`**: build the image once → what-if → deploy test → smoke → permission, confirmation and trace tests → evaluation → **approval** on the `prod` environment → what-if and deploy production with the same image digest and agent definition → smoke. Each run records commit, image digest and agent version.
 - **`rollback.yml`**: pick an earlier release; after approval, restore its image and agent version. **Not rolled back:** index data, knowledge sources and base, documents, conversations, tickets, infrastructure, roles and app registration.
 - **`destroy.yml`**: typed confirmation; deletes only resources tagged as created by this repo and the role assignments it added to existing storage. It never deletes that storage account. `bootstrap` cleanup mode, run by a person, removes the app registrations and deploy identities.
-- **Bootstrap** (PowerShell and Bash, safe to rerun; run by a person with Owner on the subscription and Entra rights for apps, groups and consent): resource groups, foundation, deploy identities and federated credentials, role assignments, groups, app registration, GitHub environments and variables, and optionally the test users. It never handles the Zammad token, and grants admin consent only with an explicit flag.
+- **Bootstrap** (PowerShell and Bash, safe to rerun; run by a person with Owner on the subscription and Entra rights for apps, groups and consent): resource groups, foundation, deploy identities and federated credentials, role assignments, groups, app registration, GitHub environments and variables, and optionally the test users. It never reads the Zammad API token; it generates the MCP server's token. It grants admin consent only with an explicit flag.
 - Actions are pinned to commit SHAs. Logs of a public repository are public and variables aren't masked, so jobs mask IDs and resource names, trim what-if output and publish only summary evaluation results.
 
 ## 8. Evaluation and tests
@@ -230,7 +233,7 @@ Without test users the gate fails closed. Forks that use their own documents rep
 infra/
   foundation.bicep, main.bicep
   modules/            foundry, search, app-storage, documents, monitoring, connections,
-                      environment, shared (the app module comes in Phase 6)
+                      zammad-mcp, environment, shared (the web app module comes in Phase 6)
   params/             test.bicepparam, prod.bicepparam
 scripts/              bootstrap.ps1, bootstrap.sh, deploy_knowledge.py, deploy_agent.py,
                       load_samples.py, smoke_test.py, destroy.py
@@ -250,13 +253,14 @@ East US list prices in USD from the Azure Retail Prices API, light use. An estim
 | Item | Per month |
 |---|---|
 | AI Search Basic, test and production (about $74 each) | $148 |
-| Container Apps (production always on; test scales to zero) | $12 |
+| Container Apps: web app (production always on; test scales to zero) | $12 |
+| Container Apps: Zammad MCP server, one small replica per environment, mostly idle | $12 |
 | Container Registry Basic (shared) | $5 |
 | Logs and storage | $1–5 |
 | Model tokens, including about 10 evaluation runs | $20–60 |
-| **Total** | **about $190–230** |
+| **Total** | **about $200–240** |
 
-A question costs about $0.01 and a full evaluation about $5. AI Search bills while it exists, so destroying the test environment when idle saves about $74. Excludes the Zammad server and the existing storage account.
+A question costs about $0.01 and a full evaluation about $5. AI Search bills while it exists, so destroying the test environment when idle saves about $74. Excludes your Zammad site and the existing storage account. Deploying without Zammad saves about $12.
 
 ## 11. Risks
 
@@ -264,7 +268,8 @@ A question costs about $0.01 and a full evaluation about $5. AI Search bills whi
 |---|---|
 | The guard is security-critical custom code | Three tools only, negative tests, security review in Phase 5 |
 | User-token forwarding through Agent Service is unproven | Phase 4 test first; stop if it fails |
-| Anyone with Foundry User can read the Zammad token and act as any user | Keep that role small, restrict network access to the Zammad server if possible, rotate the token |
+| The Zammad API token can act as any user | Only the internal MCP server holds it; give it an expiry date, rotate it by setting the secret and deploying, use a dedicated account and revoke it at cleanup |
+| Anyone with Foundry User can read the MCP server token | It's useless outside the Container Apps environment; keep that role small |
 | Entitled users can call the agent outside the web app | Document permissions, guardrails and the guard still apply; those calls aren't in our traces |
 | Test passwords and TOTP seeds stored in GitHub | Dedicated low-privilege users, environment limited to `main`, rotation; the tenant must allow TOTP |
 | Identifiers leaking into public logs | Masking, trimmed output, no content in artifacts |
@@ -283,8 +288,9 @@ A question costs about $0.01 and a full evaluation about $5. AI Search bills whi
 | `AZURE_LOCATION` | Confirm `eastus` |
 | `DOCS_STORAGE_ACCOUNT_ID` | Found; confirm it should be used |
 | `AZURE_CLIENT_ID` | Set by bootstrap |
-| `ZAMMAD_MCP_URL` | Needed (D2). Is that server in forwarded-user mode and reachable over public HTTPS? |
-| `ZAMMAD_MCP_TOKEN` | Set it yourself as an environment secret after Phase 2. Don't paste it into chat |
+| `ZAMMAD_URL` | Optional. Address of your Zammad site, set by bootstrap |
+| `ZAMMAD_API_TOKEN` | With `ZAMMAD_URL`: set it yourself as an environment secret. Don't paste it into chat |
+| `MCP_HTTP_TOKEN` | Generated by bootstrap |
 | Production approver | GitHub account allowed to approve `prod` |
 | Test users and Zammad accounts | Needed for Phases 4 and 5 |
 

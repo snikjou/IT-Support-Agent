@@ -14,8 +14,9 @@ flowchart LR
   A --> K[Foundry IQ knowledge base<br/>knowledge_base_retrieve only]
   K --> S[(Azure AI Search)]
   S -.-> B[(Blob containers<br/>one per audience)]
-  A --> G[Ticket guard]
-  G --> Z[Zammad MCP server]
+  A --> G[Ticket guard<br/>in the Container App]
+  G --> M[Zammad MCP server<br/>internal Container App]
+  M --> Z[(Your Zammad)]
   W -->|metadata-only traces| AI[(Application Insights)]
 ```
 
@@ -71,11 +72,14 @@ Assigning groups to an app needs Microsoft Entra ID P1. Without it, use `-SkipGr
    ./scripts/bootstrap.sh --subscription <subscription-id> --location <region> --grant-admin-consent
    ```
 
-5. **Add the Zammad token**, if you use Zammad. You are prompted for the value:
+   To use Zammad, also pass `-ZammadUrl https://<your-zammad-site>` (`--zammad-url`).
+
+5. **Add the Zammad API token**, if you use Zammad ([what it needs](#zammad)). You are prompted for
+   the value:
 
    ```sh
-   gh secret set ZAMMAD_MCP_TOKEN --env test --repo <owner>/<repo>
-   gh secret set ZAMMAD_MCP_TOKEN --env prod --repo <owner>/<repo>
+   gh secret set ZAMMAD_API_TOKEN --env test --repo <owner>/<repo>
+   gh secret set ZAMMAD_API_TOKEN --env prod --repo <owner>/<repo>
    ```
 
 6. **Add people** to the `…-users` and `…-it-staff` groups that bootstrap names when it finishes.
@@ -90,12 +94,31 @@ Rerunning bootstrap is safe: it creates what is missing and updates what differs
 Anyone can read the workflow logs of a public repository, and GitHub masks secrets but not
 variables. Bootstrap therefore also stores identifiers (IDs, registry, storage account and Zammad
 URL) as environment secrets with the same names, and the workflows print only change types and
-resource types from what-if. If you change one of those variables by hand, rerun bootstrap.
+resource types from what-if. If you change one of those variables by hand, rerun bootstrap: the
+Deploy workflow stops before it uses an identifier that has no matching secret.
 
-### Deploy without Zammad
+### Zammad
 
-Leave `-ZammadMcpUrl` out and don't set `ZAMMAD_MCP_TOKEN`. The deployment then creates no ticket
-connection. A URL without a token stops the deployment, so tickets are never disabled by accident.
+Tickets are optional. With a Zammad URL and an API token, the deployment runs the
+[Zammad MCP server](https://github.com/borgels/mcp-server-zammad) v0.8.0, pinned by digest, as a
+Container App that only other apps in its environment can reach. You need:
+
+- A Zammad site with an HTTPS address that Azure can reach, with API token access turned on.
+- An API token with only the `admin.user` permission, which lets the server act as the signed-in
+  user. Give it an expiry date. Before then, set a new `ZAMMAD_API_TOKEN` and deploy again.
+- A Zammad account for each user, whose login is their Entra user principal name.
+
+Treat this token like an administrator password, and don't rely on its permission list to limit
+what it can reach. The server refuses calls that don't name a user, and only the ticket guard is
+meant to call it. The guard is part of the web app, which isn't built yet, so nothing calls the
+server today. To limit the damage if the token leaks, create it on a dedicated Zammad account
+whose role grants only `admin.user`.
+
+**Without Zammad,** leave `-ZammadUrl` out and don't set `ZAMMAD_API_TOKEN`. The deployment then
+creates no MCP server or ticket connection. A URL without a token stops the deployment, so tickets
+are never disabled by accident. To turn tickets off later, delete the `ZAMMAD_URL` variable, then
+delete the `ca-<prefix>-mcp-<env>` app and the `zammad-tickets` connection, because deployments
+don't remove resources.
 
 ### Bootstrap options
 
@@ -109,7 +132,7 @@ connection. A URL without a token stops the deployment, so tickets are never dis
 | `-DocsContainer` | `--docs-container` | Container that all users may read |
 | `-ItDocsContainer` | `--it-docs-container` | Container that only IT staff may read |
 | `-GrantExistingStorageAccess` | `--grant-existing-storage-access` | Lets bootstrap create the IT staff container and add read roles on your storage account |
-| `-ZammadMcpUrl` | `--zammad-mcp-url` | HTTPS URL of your Zammad MCP server; leave out to deploy without tickets |
+| `-ZammadUrl` | `--zammad-url` | HTTPS address of your Zammad site; leave out to deploy without tickets |
 | `-ProdReviewer` | `--prod-reviewer` | GitHub user who approves production; defaults to you |
 | `-GrantAdminConsent` | `--grant-admin-consent` | Grants tenant-wide consent for the app's delegated permissions |
 | `-SkipGroupAssignment` | `--skip-group-assignment` | Don't assign the groups to the apps |
@@ -120,27 +143,27 @@ connection. A URL without a token stops the deployment, so tickets are never dis
 
 - **Azure:** resource groups `rg-<prefix>-shared`, `-test` and `-prod`; managed identities for
   deployment, the web app and search; role assignments; a Basic container registry; and, per
-  environment, a Log Analytics workspace and a Container Apps environment. It also registers the
-  resource providers it needs.
+  environment, a Log Analytics workspace, a Container Apps environment and a network security
+  perimeter. It also registers the resource providers it needs.
 - **Entra ID:** one app registration each for test and production, with no client secret; a users
   group and an IT staff group.
 - **GitHub:** environments `test` and `prod` (production needs approval), both limited to `main`;
-  environment variables; private vulnerability reporting; the dependency graph and Dependabot
-  alerts.
+  environment variables; a random `MCP_HTTP_TOKEN` secret per environment for the Zammad MCP
+  server; private vulnerability reporting; the dependency graph and Dependabot alerts.
 
 The container registry is billed from the moment it exists (about $5 a month). The full solution is
-estimated at $190–230 a month, mostly Azure AI Search; see [docs/PLAN.md](docs/PLAN.md#10-estimated-monthly-cost).
+estimated at $200–240 a month, mostly Azure AI Search; see [docs/PLAN.md](docs/PLAN.md#10-estimated-monthly-cost).
 
 ### What the Deploy workflow creates
 
 In the test resource group: a Foundry account and project with a content filter and two model
 deployments, Azure AI Search (Basic, keys disabled), a storage account for pending ticket
-confirmations, Application Insights and the project connections.
+confirmations, Application Insights, the project connections and, with Zammad, the MCP server.
 
-The confirmations storage account sits in a [network security
+The confirmations storage account sits in the [network security
 perimeter](https://learn.microsoft.com/en-us/azure/private-link/network-security-perimeter-concepts)
-that admits only managed identities from your subscription. This also works in subscriptions where
-a policy turns off public network access on storage accounts.
+that bootstrap creates, which admits only managed identities from your subscription. This also
+works in subscriptions where a policy turns off public network access on storage accounts.
 
 ### Organization policies on storage
 
@@ -175,6 +198,7 @@ The finished solution will also depend on preview features of Foundry agents; th
 | "Resource group … already exists and doesn't belong to this repository" | Choose another `-Prefix` |
 | "Uses a custom OIDC subject template" | Bootstrap supports only GitHub's default subject claim |
 | Deploy fails with "Missing test environment variables" | Run bootstrap for this repository |
+| Deploy fails with "Logs would show these variables" or "MCP_HTTP_TOKEN secret is missing" | Rerun bootstrap |
 | Deploy fails on model quota | Request quota, or choose another `-Location` and rerun bootstrap with a new `-Prefix` |
 
 ## Cleanup
@@ -188,6 +212,15 @@ Until the destroy workflow exists, remove by hand what bootstrap created:
 3. If you used `-GrantExistingStorageAccess`, remove those role assignments from your storage
    account. Don't delete the account.
 4. Delete the `test` and `prod` environments on your fork.
+5. Revoke the API token in Zammad.
+
+## Third-party software
+
+The Zammad MCP server is licensed
+[FSL-1.1-ALv2](https://github.com/borgels/mcp-server-zammad/blob/v0.8.0/LICENSE). It isn't an open
+source license: it forbids competing commercial use, and each version becomes Apache 2.0 two years
+after its release. This repository doesn't include the server's code; your deployment pulls the
+published image. Check that the license fits your use.
 
 ## Development
 

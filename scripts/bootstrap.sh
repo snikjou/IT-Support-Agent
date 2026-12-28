@@ -13,7 +13,7 @@ Usage: ./scripts/bootstrap.sh --subscription ID --location REGION [options]
   --docs-storage-account-id ID    Existing storage account; omit to let the deployment create one
   --docs-container NAME           Documents for all staff (default: policies-and-operational-procedures)
   --it-docs-container NAME        Documents for IT staff (default: it-staff-documents)
-  --zammad-mcp-url URL            Zammad MCP server URL (https)
+  --zammad-url URL                Zammad site address (https); omit to deploy without ticket tools
   --prod-reviewer LOGIN           GitHub user who approves production (default: you)
   --grant-admin-consent           Grant tenant-wide consent to the web app permissions
   --grant-existing-storage-access Create the IT staff container and add role assignments on your storage account
@@ -21,20 +21,20 @@ Usage: ./scripts/bootstrap.sh --subscription ID --location REGION [options]
   --plan                          Show what would be created in Azure and change nothing
   --yes                           Don't ask for confirmation
 
-It never reads or stores the Zammad token. See README.md for the permissions needed.
+It never reads your Zammad API token. See README.md for the permissions needed.
 EOF
 }
 
 providers=(
   Microsoft.App Microsoft.CognitiveServices Microsoft.ContainerRegistry Microsoft.Insights
-  Microsoft.ManagedIdentity Microsoft.OperationalInsights Microsoft.Search Microsoft.Storage
+  Microsoft.ManagedIdentity Microsoft.Network Microsoft.OperationalInsights Microsoft.Search Microsoft.Storage
 )
 # Resource apps whose delegated permissions the web app requests.
 resource_apps=(18a66f5f-dbdf-4c17-9dd7-1634712a9cbe e406a681-f3d4-42a8-90b6-c2b029497af1)
 # Variables that identify your tenant or resources. Each also becomes a secret, so workflow logs mask it.
 masked_names=(
   AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID CONTAINER_REGISTRY_NAME ENTRA_CLIENT_ID
-  USERS_GROUP_ID IT_STAFF_GROUP_ID DOCS_STORAGE_ACCOUNT_ID ZAMMAD_MCP_URL
+  USERS_GROUP_ID IT_STAFF_GROUP_ID DOCS_STORAGE_ACCOUNT_ID ZAMMAD_URL
 )
 stages=(test prod)
 
@@ -90,7 +90,7 @@ while (($#)); do
         --docs-storage-account-id) storage_id=$2 ;;
         --docs-container) docs_container=$2 ;;
         --it-docs-container) it_container=$2 ;;
-        --zammad-mcp-url) zammad_url=$2 ;;
+        --zammad-url) zammad_url=$2 ;;
         --prod-reviewer) reviewer=$2 ;;
         *) die "Unknown option $1." ;;
       esac
@@ -115,7 +115,7 @@ for container in "$docs_container" "$it_container"; do
 done
 [[ $docs_container != "$it_container" ]] || die '--docs-container and --it-docs-container must differ.'
 if [[ -n $zammad_url ]]; then
-  matches "$zammad_url" '^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$' || die 'Invalid value for --zammad-mcp-url.'
+  matches "$zammad_url" '^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$' || die 'Invalid value for --zammad-url.'
 fi
 if [[ -n $reviewer ]]; then
   matches "$reviewer" '^[A-Za-z0-9-]{1,39}$' || die 'Invalid value for --prod-reviewer.'
@@ -232,11 +232,12 @@ Existing storage: $storage_note
 Admin consent:    $consent_note
 
 Creates or updates:
-  Azure:  rg-$prefix-shared, rg-$prefix-test, rg-$prefix-prod, identities, role assignments,
-          a container registry, Log Analytics and Container Apps environments
+  Azure:  rg-$prefix-shared, rg-$prefix-test, rg-$prefix-prod, identities, role assignments, a
+          container registry, Log Analytics, Container Apps environments and network security perimeters
   Entra:  app registrations for test and prod (no client secret), a users group and an IT staff group
   GitHub: environments test and prod (prod approver: $reviewer, unless one is already set),
-          environment variables, private vulnerability reporting, dependency graph and Dependabot alerts
+          environment variables, a random token for the Zammad MCP server, private vulnerability
+          reporting, dependency graph and Dependabot alerts
 
 EOF
 
@@ -375,7 +376,7 @@ for stage in "${stages[@]}"; do
     "DOCS_CONTAINER_ALL=$docs_container"
     "DOCS_CONTAINER_IT=$it_container"
     "DOCS_STORAGE_ACCOUNT_ID=$storage_id"
-    "ZAMMAD_MCP_URL=$zammad_url"
+    "ZAMMAD_URL=$zammad_url"
   )
   for pair in "${variables[@]}"; do
     # Values that weren't passed keep whatever the environment already has.
@@ -390,6 +391,10 @@ for stage in "${stages[@]}"; do
       gh secret set "$name" --env "$stage" --repo "$repo" --body "$value" >/dev/null </dev/null
     fi
   done <<<"$current"
+  # Protects the hosted Zammad MCP server. Sent on standard input, so it isn't on a command line.
+  if ! gh api "$environment/secrets/MCP_HTTP_TOKEN" >/dev/null 2>&1; then
+    od -An -N32 -tx1 /dev/urandom | tr -d ' \n' | gh secret set MCP_HTTP_TOKEN --env "$stage" --repo "$repo" >/dev/null
+  fi
 done
 if ! gh api --method PUT "repos/$repo/private-vulnerability-reporting" >/dev/null 2>&1; then
   echo 'Warning: could not enable private vulnerability reporting. Enable it under Settings > Code security.' >&2
@@ -402,9 +407,10 @@ fi
 cat <<EOF
 
 Done. Next steps:
-  1. Add the Zammad token to each environment (you are prompted, so it isn't saved in history):
-       gh secret set ZAMMAD_MCP_TOKEN --env test --repo $repo
-       gh secret set ZAMMAD_MCP_TOKEN --env prod --repo $repo
+  1. Add a Zammad API token whose only permission is admin.user to each environment (you are
+     prompted, so it isn't saved in history):
+       gh secret set ZAMMAD_API_TOKEN --env test --repo $repo
+       gh secret set ZAMMAD_API_TOKEN --env prod --repo $repo
      Skip this if you deploy without Zammad.
   2. Add people to the groups $prefix-$suffix-users and $prefix-$suffix-it-staff.
 EOF

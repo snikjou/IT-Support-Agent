@@ -147,6 +147,11 @@ def gh_api(state, args, changed):
     if path.endswith("/vulnerability-alerts"):
         state["dependencyGraph"] = True
         return ""
+    secret = re.fullmatch(r"repos/[^/]+/[^/]+/environments/(\w+)/secrets/(\w+)", path)
+    if secret:
+        if secret.group(2) not in state["secrets"].get(secret.group(1), {}):
+            raise Failure("gh: Not Found (HTTP 404)")
+        return "{}"
     match = re.fullmatch(
         r"repos/[^/]+/[^/]+/environments/(\w+)(/deployment-branch-policies)?", path
     )
@@ -183,10 +188,19 @@ def gh(state, args, changed):
     if args[0] == "api":
         return gh_api(state, args[1:], changed)
     if args[:2] in (["variable", "set"], ["secret", "set"]):
-        kind = args[0]
-        environment, name, value = option(args, "--env"), args[2], option(args, "--body")
-        state[f"{kind}s"].setdefault(environment, {})[name] = value
-        changed([f"set {kind}", environment, name, value])
+        kind, environment = args[0], option(args, "--env")
+        env_file = option(args, "--env-file")
+        if env_file:
+            lines = Path(env_file).read_text(encoding="utf-8").splitlines()
+            pairs = [line.split("=", 1) for line in lines]
+        else:
+            value = option(args, "--body")
+            if value is None:  # like gh, read it from standard input
+                value = sys.stdin.read().strip()
+            pairs = [(args[2], value)]
+        for name, value in pairs:
+            state[f"{kind}s"].setdefault(environment, {})[name] = value
+            changed([f"set {kind}", environment, name, value])
         return ""
     raise Failure(f"unexpected gh command: {args}")
 

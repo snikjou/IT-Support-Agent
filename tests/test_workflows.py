@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-WORKFLOWS = sorted((Path(__file__).resolve().parents[1] / ".github" / "workflows").glob("*.yml"))
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 
 
 def load(path):
@@ -43,3 +44,27 @@ def test_pull_requests_never_get_azure_access_or_secrets(path):
     assert "azure/login" not in text
     assert "secrets." not in text
     assert not any("environment" in job for job in workflow["jobs"].values())
+
+
+def masked_names():
+    """The identifier variables that both bootstrap scripts also store as secrets."""
+    ps1 = (ROOT / "scripts" / "bootstrap.ps1").read_text()
+    sh = (ROOT / "scripts" / "bootstrap.sh").read_text()
+    powershell = re.findall(r"'(\w+)'", re.search(r"\$maskedNames = @\((.*?)\)", ps1, re.DOTALL)[1])
+    bash = re.search(r"^masked_names=\((.*?)\)", sh, re.DOTALL | re.MULTILINE)[1].split()
+    assert powershell == bash
+    return powershell
+
+
+def test_deploy_checks_masking_before_using_identifiers():
+    job = load(ROOT / ".github" / "workflows" / "deploy.yml")["jobs"]["test"]
+    steps = job["steps"]
+    names = [step.get("name") for step in steps]
+    guard = names.index("Check that identifiers are masked")
+
+    # The runner prints env and inputs, so nothing up to the check may hold a variable.
+    assert "vars." not in str([job["env"], steps[:guard]])
+    for name in masked_names():
+        assert job["env"][f"MASK_{name}"] == f"${{{{ secrets.{name} }}}}"
+        assert f"vars.{name} == secrets.{name}" in steps[guard]["env"][name]
+        assert name in steps[guard]["run"]
