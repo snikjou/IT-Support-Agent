@@ -26,11 +26,16 @@ param docsStorageAccountId string = ''
 param allStaffContainer string = 'policies-and-operational-procedures'
 param itStaffContainer string = 'it-staff-documents'
 
-@description('Zammad MCP server URL. Empty deploys without ticket tools.')
-param zammadMcpUrl string = ''
+@description('Address of your Zammad site. Empty deploys without ticket tools.')
+param zammadUrl string = ''
 
 @secure()
-param zammadMcpToken string = ''
+@description('Zammad API token with only the admin.user permission.')
+param zammadApiToken string = ''
+
+@secure()
+@description('Token of the hosted Zammad MCP server. Bootstrap generates it.')
+param mcpHttpToken string = ''
 
 @description('Chat model capacity in thousands of tokens per minute.')
 param chatCapacity int = 100
@@ -43,7 +48,8 @@ var suffix = take(uniqueString(resourceGroup().id), 6)
 var sharedGroup = resourceGroup('rg-${prefix}-shared')
 var knowledgeBaseName = 'policies-and-operational-procedures'
 var createDocumentStorage = empty(docsStorageAccountId)
-var ticketing = !empty(zammadMcpUrl) && !empty(zammadMcpToken)
+var ticketing = !empty(zammadUrl) && !empty(zammadApiToken) && !empty(mcpHttpToken)
+var zammadMcpName = 'ca-${prefix}-mcp-${env}'
 
 resource webIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' existing = {
   scope: sharedGroup
@@ -126,7 +132,20 @@ module connections 'modules/connections.bicep' = {
     knowledgeBaseEndpoint: '${search.outputs.endpoint}/knowledgebases/${knowledgeBaseName}/mcp?api-version=2026-11-01-preview'
     enableTickets: ticketing
     ticketGuardUrl: 'https://ca-${prefix}-${env}.${containerEnvironment.properties.defaultDomain}/mcp-guard'
-    zammadMcpToken: zammadMcpToken
+    mcpHttpToken: mcpHttpToken
+  }
+}
+
+module zammadMcp 'modules/zammad-mcp.bicep' = if (ticketing) {
+  name: 'zammad-mcp'
+  params: {
+    name: zammadMcpName
+    location: location
+    tags: tags
+    environmentId: containerEnvironment.id
+    zammadUrl: zammadUrl
+    zammadApiToken: zammadApiToken
+    mcpHttpToken: mcpHttpToken
   }
 }
 
@@ -142,3 +161,4 @@ output appStorageAccountId string = appStorage.outputs.id
 output documentStorageAccountId string = createDocumentStorage ? documents!.outputs.id : docsStorageAccountId
 output sampleStorageNetworkAccess string = createDocumentStorage ? documents!.outputs.publicNetworkAccess : ''
 output appInsightsName string = monitoring.outputs.name
+output zammadMcpName string = ticketing ? zammadMcpName : ''

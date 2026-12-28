@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,7 +24,7 @@ FLAGS = {
     "repo": ("--repo", "-Repository"),
     "prefix": ("--prefix", "-Prefix"),
     "storage": ("--docs-storage-account-id", "-DocsStorageAccountId"),
-    "zammad": ("--zammad-mcp-url", "-ZammadMcpUrl"),
+    "zammad": ("--zammad-url", "-ZammadUrl"),
     "reviewer": ("--prod-reviewer", "-ProdReviewer"),
     "consent": ("--grant-admin-consent", "-GrantAdminConsent"),
     "grant_storage": ("--grant-existing-storage-access", "-GrantExistingStorageAccess"),
@@ -141,6 +142,8 @@ def succeed(result):
 
 
 def normalized(changes):
+    # Each run generates its own MCP server token, so compare that change without the value.
+    changes = [c[:3] if c[0] == "set secret" and c[2] == "MCP_HTTP_TOKEN" else c for c in changes]
     return sorted(json.dumps(change, sort_keys=True) for change in changes)
 
 
@@ -160,7 +163,7 @@ def test_ci_has_both_kinds_of_shell():
 
 
 def test_first_run_configures_azure_entra_and_github(sandbox, shell):
-    succeed(sandbox.run(shell, zammad="https://zammad.example.com/mcp", storage=STORAGE_ID))
+    succeed(sandbox.run(shell, zammad="https://zammad.example.com", storage=STORAGE_ID))
     state = sandbox.state()
 
     assert state["current"].endswith("8"), "the CLI's default subscription must be restored"
@@ -169,8 +172,13 @@ def test_first_run_configures_azure_entra_and_github(sandbox, shell):
     assert test["AZURE_CLIENT_ID"] != prod["AZURE_CLIENT_ID"]
     assert test["ENTRA_CLIENT_ID"] != prod["ENTRA_CLIENT_ID"]
     assert test["DOCS_STORAGE_ACCOUNT_ID"] == STORAGE_ID
-    assert test["ZAMMAD_MCP_URL"] == "https://zammad.example.com/mcp"
+    assert test["ZAMMAD_URL"] == "https://zammad.example.com"
     assert not any("TOKEN" in name for name in test)
+
+    tokens = [state["secrets"][stage]["MCP_HTTP_TOKEN"] for stage in ("test", "prod")]
+    assert all(re.fullmatch("[0-9a-f]{64}", token) for token in tokens)
+    assert tokens[0] != tokens[1]
+    assert not any(token in str(state["calls"]) for token in tokens), "never on a command line"
 
     for environment in state["environments"].values():
         assert environment["branches"] == ["main"]
@@ -210,7 +218,7 @@ def test_second_run_changes_nothing(sandbox, shell):
 
 
 def test_identifiers_set_earlier_are_still_masked(sandbox, shell):
-    succeed(sandbox.run(shell, zammad="https://zammad.example.com/mcp"))
+    succeed(sandbox.run(shell, zammad="https://zammad.example.com"))
     state = sandbox.state()
     state["secrets"] = {}
     sandbox.save(state)
@@ -219,7 +227,7 @@ def test_identifiers_set_earlier_are_still_masked(sandbox, shell):
 
     for stage, secrets in sandbox.state()["secrets"].items():
         variables = sandbox.state()["variables"][stage]
-        assert secrets["ZAMMAD_MCP_URL"] == "https://zammad.example.com/mcp"
+        assert secrets["ZAMMAD_URL"] == "https://zammad.example.com"
         assert secrets["AZURE_SUBSCRIPTION_ID"] == variables["AZURE_SUBSCRIPTION_ID"]
         assert "RESOURCE_PREFIX" not in secrets
     assert set(sandbox.state()["secrets"]) == {"test", "prod"}
@@ -286,7 +294,7 @@ def test_both_scripts_make_the_same_changes(tmp_path):
     options = {
         "storage": STORAGE_ID,
         "grant_storage": True,
-        "zammad": "https://zammad.example.com/mcp",
+        "zammad": "https://zammad.example.com",
     }
     changes = []
     for name in ("bash", next(s for s in SHELLS if s != "bash")):

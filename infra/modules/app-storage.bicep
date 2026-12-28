@@ -35,37 +35,26 @@ resource account 'Microsoft.Storage/storageAccounts@2026-04-01' = {
   }
 }
 
-resource perimeter 'Microsoft.Network/networkSecurityPerimeters@2026-05-01' = {
+// The perimeter, with its rule that admits this subscription, comes from foundation.bicep.
+resource perimeter 'Microsoft.Network/networkSecurityPerimeters@2026-05-01' existing = {
   name: perimeterName
-  location: location
-  tags: tags
 
-  resource profile 'profiles' = {
+  resource profile 'profiles' existing = {
     name: 'app'
-
-    resource inbound 'accessRules' = {
-      name: 'this-subscription'
-      properties: {
-        direction: 'Inbound'
-        subscriptions: [
-          { id: subscription().id }
-        ]
-      }
-    }
   }
+}
 
-  resource association 'resourceAssociations' = {
-    name: 'app-storage'
-    properties: {
-      accessMode: 'Enforced'
-      privateLinkResource: {
-        id: account.id
-      }
-      profile: {
-        id: profile.id
-      }
+resource association 'Microsoft.Network/networkSecurityPerimeters/resourceAssociations@2026-05-01' = {
+  parent: perimeter
+  name: 'app-storage'
+  properties: {
+    accessMode: 'Enforced'
+    privateLinkResource: {
+      id: account.id
     }
-    dependsOn: [profile::inbound]
+    profile: {
+      id: perimeter::profile.id
+    }
   }
 }
 

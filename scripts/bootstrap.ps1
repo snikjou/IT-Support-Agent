@@ -5,7 +5,7 @@ Prepares your Azure subscription, Entra ID tenant and GitHub repository for depl
 
 .DESCRIPTION
 Run once before the first deployment, from a clone of your fork. Safe to rerun: it only creates
-what is missing and updates what differs. It never reads or stores the Zammad token.
+what is missing and updates what differs. It never reads your Zammad API token.
 Requires Azure CLI and GitHub CLI, both signed in. See README.md for the permissions needed.
 
 .EXAMPLE
@@ -25,7 +25,8 @@ param(
     [string] $DocsStorageAccountId,
     [string] $DocsContainer = 'policies-and-operational-procedures',
     [string] $ItDocsContainer = 'it-staff-documents',
-    [string] $ZammadMcpUrl,
+    # Address of your Zammad site; leave empty to deploy without ticket tools
+    [string] $ZammadUrl,
     # GitHub user who approves production; defaults to you
     [string] $ProdReviewer,
     [switch] $GrantAdminConsent,
@@ -41,14 +42,15 @@ Set-StrictMode -Version 2.0
 
 $providers = @(
     'Microsoft.App', 'Microsoft.CognitiveServices', 'Microsoft.ContainerRegistry', 'Microsoft.Insights',
-    'Microsoft.ManagedIdentity', 'Microsoft.OperationalInsights', 'Microsoft.Search', 'Microsoft.Storage'
+    'Microsoft.ManagedIdentity', 'Microsoft.Network', 'Microsoft.OperationalInsights', 'Microsoft.Search',
+    'Microsoft.Storage'
 )
 # Resource apps whose delegated permissions the web app requests.
 $resourceApps = @('18a66f5f-dbdf-4c17-9dd7-1634712a9cbe', 'e406a681-f3d4-42a8-90b6-c2b029497af1')
 # Variables that identify your tenant or resources. Each also becomes a secret, so workflow logs mask it.
 $maskedNames = @(
     'AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'CONTAINER_REGISTRY_NAME', 'ENTRA_CLIENT_ID',
-    'USERS_GROUP_ID', 'IT_STAFF_GROUP_ID', 'DOCS_STORAGE_ACCOUNT_ID', 'ZAMMAD_MCP_URL'
+    'USERS_GROUP_ID', 'IT_STAFF_GROUP_ID', 'DOCS_STORAGE_ACCOUNT_ID', 'ZAMMAD_URL'
 )
 $stages = @('test', 'prod')
 
@@ -69,6 +71,13 @@ function Test-Cli([string] $Tool, [string[]] $Arguments) {
     $ErrorActionPreference = 'Continue'
     & $Tool @Arguments > $null 2> $null
     return $LASTEXITCODE -eq 0
+}
+
+function Get-RandomToken {
+    $bytes = New-Object byte[] 32
+    $generator = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $generator.GetBytes($bytes) } finally { $generator.Dispose() }
+    return -join ($bytes | ForEach-Object { $_.ToString('x2') })
 }
 
 function Assert-Match([string] $Name, [string] $Value, [string] $Pattern) {
@@ -107,7 +116,7 @@ foreach ($container in $DocsContainer, $ItDocsContainer) {
     }
 }
 if ($DocsContainer -eq $ItDocsContainer) { throw 'DocsContainer and ItDocsContainer must differ.' }
-if ($ZammadMcpUrl) { Assert-Match 'ZammadMcpUrl' $ZammadMcpUrl '^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$' }
+if ($ZammadUrl) { Assert-Match 'ZammadUrl' $ZammadUrl '^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$' }
 if ($ProdReviewer) { Assert-Match 'ProdReviewer' $ProdReviewer '^[A-Za-z0-9-]{1,39}$' }
 if ($DocsStorageAccountId) {
     Assert-Match 'DocsStorageAccountId' $DocsStorageAccountId '^/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9._()-]+/providers/Microsoft\.Storage/storageAccounts/[a-z0-9]{3,24}$'
@@ -185,11 +194,12 @@ Existing storage: $storageNote
 Admin consent:    $consentNote
 
 Creates or updates:
-  Azure:  rg-$Prefix-shared, rg-$Prefix-test, rg-$Prefix-prod, identities, role assignments,
-          a container registry, Log Analytics and Container Apps environments
+  Azure:  rg-$Prefix-shared, rg-$Prefix-test, rg-$Prefix-prod, identities, role assignments, a
+          container registry, Log Analytics, Container Apps environments and network security perimeters
   Entra:  app registrations for test and prod (no client secret), a users group and an IT staff group
   GitHub: environments test and prod (prod approver: $ProdReviewer, unless one is already set),
-          environment variables, private vulnerability reporting, dependency graph and Dependabot alerts
+          environment variables, a random token for the Zammad MCP server, private vulnerability
+          reporting, dependency graph and Dependabot alerts
 
 "@
 
@@ -327,7 +337,7 @@ Creates or updates:
             DOCS_CONTAINER_ALL      = $DocsContainer
             DOCS_CONTAINER_IT       = $ItDocsContainer
             DOCS_STORAGE_ACCOUNT_ID = $DocsStorageAccountId
-            ZAMMAD_MCP_URL          = $ZammadMcpUrl
+            ZAMMAD_URL              = $ZammadUrl
         }
         foreach ($name in $variables.Keys) {
             # Values that weren't passed keep whatever the environment already has.
@@ -338,6 +348,12 @@ Creates or updates:
         foreach ($line in $current) {
             $name, $value = $line -split "`t", 2
             if ($maskedNames -contains $name -and $value) { Invoke-Gh secret set $name --env $stage --repo $Repository --body $value | Out-Null }
+        }
+        # Protects the hosted Zammad MCP server. Sent on standard input, so it isn't on a command line.
+        if (-not (Test-Cli 'gh' @('api', "$environment/secrets/MCP_HTTP_TOKEN"))) {
+            $OutputEncoding = [Text.Encoding]::ASCII
+            Get-RandomToken | & gh secret set MCP_HTTP_TOKEN --env $stage --repo $Repository | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not store the MCP_HTTP_TOKEN secret.' }
         }
     }
     if (-not (Test-Cli 'gh' @('api', '--method', 'PUT', "repos/$Repository/private-vulnerability-reporting"))) {
@@ -351,9 +367,10 @@ Creates or updates:
     Write-Host @"
 
 Done. Next steps:
-  1. Add the Zammad token to each environment (you are prompted, so it isn't saved in history):
-       gh secret set ZAMMAD_MCP_TOKEN --env test --repo $Repository
-       gh secret set ZAMMAD_MCP_TOKEN --env prod --repo $Repository
+  1. Add a Zammad API token whose only permission is admin.user to each environment (you are
+     prompted, so it isn't saved in history):
+       gh secret set ZAMMAD_API_TOKEN --env test --repo $Repository
+       gh secret set ZAMMAD_API_TOKEN --env prod --repo $Repository
      Skip this if you deploy without Zammad.
   2. Add people to the groups $Prefix-$suffix-users and $Prefix-$suffix-it-staff.
 "@

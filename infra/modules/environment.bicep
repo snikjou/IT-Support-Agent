@@ -77,6 +77,28 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
   }
 }
 
+// Perimeter for the confirmations storage account. Bootstrap creates it, because a rule that admits this
+// subscription needs a subscription-level permission that the pipeline doesn't have.
+resource perimeter 'Microsoft.Network/networkSecurityPerimeters@2026-05-01' = {
+  name: 'nsp-${prefix}-${env}'
+  location: location
+  tags: tags
+
+  resource profile 'profiles' = {
+    name: 'app'
+
+    resource inbound 'accessRules' = {
+      name: 'this-subscription'
+      properties: {
+        direction: 'Inbound'
+        subscriptions: [
+          { id: subscription().id }
+        ]
+      }
+    }
+  }
+}
+
 resource deployContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(resourceGroup().id, deployPrincipalId, contributor)
   properties: {

@@ -10,7 +10,7 @@ param enableTickets bool
 param ticketGuardUrl string
 
 @secure()
-param zammadMcpToken string
+param mcpHttpToken string
 
 resource account 'Microsoft.CognitiveServices/accounts@2026-11-01' existing = {
   name: accountName
@@ -38,6 +38,7 @@ resource knowledge 'Microsoft.CognitiveServices/accounts/projects/connections@20
 }
 
 // The guard forwards this header to the Zammad MCP server, so the app never stores the token.
+// It isn't a Zammad credential: only the MCP server holds the Zammad API token.
 resource tickets 'Microsoft.CognitiveServices/accounts/projects/connections@2026-11-01' = if (enableTickets) {
   parent: account::project
   name: 'zammad-tickets'
@@ -48,7 +49,7 @@ resource tickets 'Microsoft.CognitiveServices/accounts/projects/connections@2026
     isSharedToAll: true
     credentials: {
       keys: {
-        Authorization: 'Bearer ${zammadMcpToken}'
+        Authorization: 'Bearer ${mcpHttpToken}'
       }
     }
   }

@@ -147,6 +147,11 @@ def gh_api(state, args, changed):
     if path.endswith("/vulnerability-alerts"):
         state["dependencyGraph"] = True
         return ""
+    secret = re.fullmatch(r"repos/[^/]+/[^/]+/environments/(\w+)/secrets/(\w+)", path)
+    if secret:
+        if secret.group(2) not in state["secrets"].get(secret.group(1), {}):
+            raise Failure("gh: Not Found (HTTP 404)")
+        return "{}"
     match = re.fullmatch(
         r"repos/[^/]+/[^/]+/environments/(\w+)(/deployment-branch-policies)?", path
     )
@@ -185,6 +190,8 @@ def gh(state, args, changed):
     if args[:2] in (["variable", "set"], ["secret", "set"]):
         kind = args[0]
         environment, name, value = option(args, "--env"), args[2], option(args, "--body")
+        if value is None:  # like gh, read it from standard input
+            value = sys.stdin.read().strip()
         state[f"{kind}s"].setdefault(environment, {})[name] = value
         changed([f"set {kind}", environment, name, value])
         return ""
