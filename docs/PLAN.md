@@ -9,7 +9,7 @@
 | One app registration per environment instead of one shared | The test web identity can't act as the production app |
 | The search service uses a user-assigned identity, and the deploy identities get only Reader on existing storage | Bootstrap can grant the blob read roles before the search service exists, so the pipeline never assigns roles on your storage account |
 | Entra objects are declared with the Microsoft Graph Bicep extension 1.0.0 | Declarative and safe to rerun |
-| The backend uses the signed-in user's delegated tokens from the authorization code flow, not on-behalf-of | The backend is the signed-in client, so no token exchange is needed |
+| The backend calls Agent Service with its own managed identity and passes the user's AI Search token, obtained on-behalf-of (Phase 4) | Users need no Foundry role, so they can't call the agent without that token |
 | Bootstrap doesn't create the two test users yet | It will be decided with the permission tests in Phase 4 |
 | The confirmations storage account is in a network security perimeter (Phase 3) | An organization policy turned off its public network access; the perimeter admits this subscription's managed identities and needs no exemption |
 | Bootstrap creates that perimeter (Phase 3) | Its access rule needs a subscription permission that the deploy identities don't have |
@@ -53,7 +53,7 @@ I will ask again, separately, before creating the Entra app registration, granti
 ```mermaid
 flowchart LR
   U[Browser] -->|Entra sign-in| W[Container App<br/>web chat + backend]
-  W -->|delegated user token| A[Foundry Agent Service<br/>one prompt agent]
+  W -->|managed identity + user search token| A[Foundry Agent Service<br/>one prompt agent]
   A -->|project identity + user query token| K[Foundry IQ knowledge base<br/>MCP: knowledge_base_retrieve]
   K --> S[(Azure AI Search)]
   S -.->|indexes with search identity| B[(Blob containers<br/>one per audience)]
@@ -66,7 +66,7 @@ flowchart LR
 ```
 
 1. The user signs in (single tenant, authorization code with PKCE). Tokens stay on the server; the browser gets only an `HttpOnly` session cookie.
-2. The backend gets a delegated token for the signed-in user and calls the agent **as the user**, never with its own identity.
+2. The backend gets the user's Azure AI Search token (on-behalf-of) and calls the agent with its own managed identity, passing that token as a structured input. Users have no Foundry role, so only the backend can call the agent.
 3. The agent calls the knowledge base MCP endpoint with the project's managed identity, with only `knowledge_base_retrieve` allowed. Agent Service adds the user's token as `x-ms-query-source-authorization`.
 4. Ticket tools go through the guard.
 5. The backend builds source links from retrieval references, not from model text, and writes traces.
@@ -85,15 +85,15 @@ flowchart LR
 
 - One container and knowledge source per audience (`<all-employees-container>`, `<it-staff-container>`), ingested with `rbacScope`.
 - A security group gets Storage Blob Data Reader on its container. Anyone who inherits a blob data role from the account, resource group or subscription sees everything, so test users must have none.
-- **Fail closed.** The backend returns 401 without a valid user token, before any Foundry call. It builds the Foundry client only from the per-request user credential and never retries without it. End users get no AI Search data roles.
-- Learn pages disagree on a query without the header (unfiltered, or public content only). I treat it as unfiltered and will test it.
+- **Fail closed.** The backend returns 401 without a valid user token, before any Foundry call, and never calls the agent without the user's Search token. End users get no Foundry or AI Search roles, so they can't call the agent with a blank or forged token.
+- Learn pages disagree on a query without the header (unfiltered, or public content only). I treat it as unfiltered and test it.
 - **Not yet proven:** that Agent Service forwards the user token for a prompt agent called this way. It is documented, and Phase 4 proves it with a throwaway agent and two users before anything is built on it. If it fails, I stop and bring options.
 - Blobs aren't public, so source links point to a backend route that reads the file with the user's own Storage token, limited to the configured containers.
-- The backend accepts only conversation IDs it issued to that user. Phase 5 also checks that one user can't read another's conversation through the Foundry API.
+- The backend accepts only conversation IDs it issued to that user.
 
 ### 4.2 Tickets
 
-**Why a direct connection isn't enough.** The MCP token is shared, and the server takes the user from an `X-MCP-User` header. Users call the agent with their own token, so they could also call it outside the web app and supply any templated header value. A plain `{{user}}` header can be spoofed, and the caller is also the one who approves tool calls.
+**Why a direct connection isn't enough.** The MCP token is shared, the server trusts an `X-MCP-User` header, and Zammad's own permissions show more than a user's own tickets. So trusted code, not the model or the prompt, sets the user, filters results and enforces confirmation.
 
 **Guard MCP server** (a route in the same Container App):
 
@@ -112,7 +112,7 @@ sequenceDiagram
   participant G as Guard
   participant Z as Zammad MCP
   U->>B: Please open a ticket
-  B->>A: request as user (assertion without create right)
+  B->>A: request (assertion without create right)
   A-->>B: approval request (title, description, priority)
   B-->>U: card with requester: Confirm / Edit / Cancel
   U->>B: Confirm
@@ -126,7 +126,7 @@ sequenceDiagram
 - A double click creates one ticket, because the nonce is consumed atomically. If Zammad's reply is lost, the chat says the outcome is unknown and doesn't retry.
 - The Entra user principal name (not the editable `email` claim) must match the Zammad login.
 - Caveat: Learn advises against passing secrets or tokens as structured inputs. The assertion is neither an Entra nor a Zammad credential, expires in minutes, is bound to one user and is useless without the connection token. Phase 5 checks where it gets recorded.
-- Also rejected: approval on lookups (the caller approves their own), and agent identity "on behalf of user" options that are still in preview.
+- Also rejected: approval on lookups (it doesn't limit what they return), and agent identity "on behalf of user" options that are still in preview.
 
 **The server** ([borgels/mcp-server-zammad](https://github.com/borgels/mcp-server-zammad) v0.8.0, pinned by digest) runs as a Container App with internal ingress, so only apps in the same environment can reach it. It runs with `ZAMMAD_TRUST_FORWARDED_USER=true` and `ZAMMAD_PROFILE=user`, never with `ZAMMAD_ALLOW_TOKEN_USER`. It holds a Zammad API token with only `admin.user`, needed to act for users; treat it as an administrator password and preferably create it on a dedicated account. Each user needs a Zammad account. The pipeline compares the server's `tools/list` with the expected names and schemas.
 
@@ -150,17 +150,17 @@ Documents and ticket text can carry injected instructions, so ownership and conf
 |---|---|
 | Deploy identity, one per environment (user-assigned, federated to that GitHub environment) | Contributor on its resource group; Role Based Access Control Administrator limited by condition to the roles below; Foundry User on the project; Search Service Contributor; AcrPush; blob write only on storage this repo creates |
 | Same, on an existing storage account | Reader only; the person running bootstrap adds the blob read roles |
-| Web app identity (user-assigned) | AcrPull; Storage Table Data Contributor on the state account; Monitoring Metrics Publisher; trusted by the app registration, so [no client secret](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-config-app-trust-managed-identity) |
+| Web app identity (user-assigned) | AcrPull; Foundry Agent Consumer on the agent; Storage Table Data Contributor on the state account; Monitoring Metrics Publisher; trusted by the app registration, so [no client secret](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-config-app-trust-managed-identity) |
 | Foundry project identity | Search Index Data Reader |
 | Search service identity | Cognitive Services User and Cognitive Services OpenAI User on the Foundry resource; Storage Blob Data Reader on the document containers |
-| `<users-group>` | App access; Foundry Agent Consumer on the agent; Storage Blob Data Reader on the all-employees container |
+| `<users-group>` | App access; Storage Blob Data Reader on the all-employees container |
 | `<it-staff-group>` | Also Storage Blob Data Reader on the IT-staff container |
 | Two test users | Group membership only |
 | Developers | Log Analytics Reader |
 
-- End users never get Foundry User: it can read project connection secrets.
+- End users get no Foundry role: it would let them call the agent without the web app, and Foundry User can read connection secrets.
 - Keys and local authentication are disabled on Foundry, Search, storage, registry and Application Insights.
-- App registrations (one per environment): single tenant, user assignment required, delegated permissions for `https://ai.azure.com` and Azure Storage, with admin consent.
+- App registrations (one per environment): single tenant, user assignment required, delegated permissions for Azure AI Search and Azure Storage, with admin consent.
 - This repository uses GitHub's immutable OIDC subject, `repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:<env>`. Bootstrap reads each repository's setting, so forks with either format work.
 
 ## 6. Infrastructure
