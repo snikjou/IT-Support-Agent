@@ -349,11 +349,13 @@ Creates or updates:
             $name, $value = $line -split "`t", 2
             if ($maskedNames -contains $name -and $value) { Invoke-Gh secret set $name --env $stage --repo $Repository --body $value | Out-Null }
         }
-        # Protects the hosted Zammad MCP server. Sent on standard input, so it isn't on a command line.
+        # Protects the hosted Zammad MCP server. Passed in a file, so it isn't on a command line. Not piped,
+        # because Windows PowerShell can prepend a byte-order mark to standard input.
         if (-not (Test-Cli 'gh' @('api', "$environment/secrets/MCP_HTTP_TOKEN"))) {
-            $OutputEncoding = [Text.Encoding]::ASCII
-            Get-RandomToken | & gh secret set MCP_HTTP_TOKEN --env $stage --repo $Repository | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Could not store the MCP_HTTP_TOKEN secret.' }
+            $secretFile = "$tmp/mcp.env"
+            [IO.File]::WriteAllText((Join-Path $root $secretFile), "MCP_HTTP_TOKEN=$(Get-RandomToken)`n")
+            Invoke-Gh secret set --env $stage --repo $Repository --env-file $secretFile | Out-Null
+            Remove-Item $secretFile
         }
     }
     if (-not (Test-Cli 'gh' @('api', '--method', 'PUT', "repos/$Repository/private-vulnerability-reporting"))) {
