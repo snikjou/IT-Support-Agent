@@ -1,0 +1,21 @@
+# Local secrets and settings
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+*.key
+
+# Temporary files written by the bootstrap scripts
+.bootstrap/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+.pytest_cache/
+
+# Compiled Bicep
+infra/**/*.json
+!infra/bicepconfig.json
