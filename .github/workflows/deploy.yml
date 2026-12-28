@@ -138,7 +138,8 @@ jobs:
           az deployment group what-if --resource-group "rg-$RESOURCE_PREFIX-test" \
             --parameters infra/params/test.bicepparam --no-pretty-print --only-show-errors > "$RUNNER_TEMP/whatif.json"
           # Unresolved IDs are expressions such as [extensionResourceId(scope, type, name)].
-          jq -r '.changes[]
+          # What-if lists resources that have a condition, such as the Zammad MCP server, under potentialChanges.
+          jq -r '(.changes[], (.potentialChanges[]? | .changeType |= "Potential" + .))
             | .resourceId as $id
             | (if $id | startswith("[") then $id | split(", ")[1] // "?" | gsub("[^A-Za-z./]"; "")
                else ($id | split("/providers/") | last | split("/")) as $p
