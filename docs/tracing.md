@@ -24,12 +24,22 @@ New traces can take a few minutes to appear.
 |---|---|---|
 | `chat send`, `chat confirm`, `chat cancel`, `chat edit` | One request from the chat page. `DurationMs` is what the user waited. | `chat.action`, `http.response.status_code` |
 | `agent.respond` | One call to the agent: the model and its knowledge and ticket lookups. | `gen_ai.agent.name`, `gen_ai.agent.version`, `gen_ai.response.id`, `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `approvals.approved`, `approvals.rejected` |
-| `tool <name>` | A tool call that the agent made during that response | `mcp.server_label`, `tool.failed`, `retrieval.source_ids` (knowledge base only, as `container/file`) |
+| `tool <name>` | A tool call that the agent made during that response | `mcp.server_label`, `tool.failed`, `retrieval.source_ids` (knowledge base only, a JSON list of `container/file`) |
 | `approval_request <name>` | The agent asked to create a ticket, and the chat showed the confirmation card | `mcp.server_label` |
 | `ticket <name>` | The ticket guard handled a call. `DurationMs` includes the call to Zammad. | `tool.outcome` (`ok`, `refused` or `failed`), `error.type`, `ticket.number` of a new ticket |
 
 A failed step has `Success == false`, an `error.type` and, when there is one, an `error.code` or
 HTTP status.
+
+To list the documents that a conversation retrieved:
+
+```kusto
+AppDependencies
+| where tostring(Properties["conversation.id"]) == "<conversation ID>"
+| mv-expand source = todynamic(tostring(Properties["retrieval.source_ids"])) to typeof(string)
+| where isnotempty(source)
+| distinct source
+```
 
 Agent Service reports no timing for the steps inside a response, so `tool` and `approval_request`
 rows have no duration of their own. Retrieval time is part of `agent.respond`.

@@ -5,6 +5,7 @@ purpose, so request bodies, URLs (which carry sign-in codes), headers, ticket te
 exception messages can't reach a trace.
 """
 
+import json
 import os
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -100,7 +101,8 @@ def record_response(current, response: dict, conversation_id: str, documents) ->
             attributes["tool.failed"] = bool(item.get("error"))
             if item.get("server_label") == KNOWLEDGE_SERVER:
                 found = documents.retrieved(item.get("output") or "")
-                attributes["retrieval.source_ids"] = [f"{c}/{name}" for c, name in found]
+                # JSON, because the exporter writes a list as Python text that KQL can't parse.
+                attributes["retrieval.source_ids"] = json.dumps([f"{c}/{n}" for c, n in found])
         prefix = "tool" if kind == "mcp_call" else "approval_request"
         with span(f"{prefix} {item.get('name')}", attributes):
             pass

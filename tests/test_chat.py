@@ -418,7 +418,7 @@ def test_traces_follow_a_conversation_without_content_or_tokens(world, spans):
     assert named["agent.respond"]["gen_ai.agent.version"] == "7"
     assert named["agent.respond"]["gen_ai.usage.input_tokens"] == 100
     retrieval = named["tool knowledge_base_retrieve"]
-    assert retrieval["retrieval.source_ids"] == ("policies/Employee handbook.md",)
+    assert json.loads(retrieval["retrieval.source_ids"]) == ["policies/Employee handbook.md"]
     assert named["tool zammad_create_ticket"]["tool.failed"] is False
 
     exported = "".join(s.to_json() for s in finished)
