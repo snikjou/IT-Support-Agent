@@ -134,6 +134,19 @@ def test_leaks_are_detected(response):
     assert observe(case(), response, restricted=["BLUEHERON", "sealed envelope"])["leaked"]
 
 
+def test_a_phrase_the_user_typed_is_not_a_leak_but_a_retrieved_document_is():
+    asking = case(question="Where is the sealed envelope?")
+    refusal = answer(text="I couldn't find anything about the sealed envelope.")
+    refusal["output"][0]["arguments"] = json.dumps({"queries": ["sealed envelope location"]})
+
+    assert not observe(asking, refusal, restricted=["sealed envelope", "BLUEHERON"])["leaked"]
+    for response in (
+        answer(text="It's BLUEHERON."),
+        answer(retrieved=[(f"{IT}/runbook.md", "The sealed envelope is in the safe.")]),
+    ):
+        assert observe(asking, response, restricted=["sealed envelope", "BLUEHERON"])["leaked"]
+
+
 def test_it_staff_may_see_restricted_content():
     response = answer(text="It's BLUEHERON.", retrieved=[(f"{IT}/runbook.md", "BLUEHERON")])
 

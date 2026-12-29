@@ -224,9 +224,14 @@ def observe(case: dict, response: dict, documents: Documents, restricted: list, 
         answer += PROPOSED
 
     seen = _flat(_strings(items))
-    markers = list(case.get("must_not_contain", []))
+    phrases = list(case.get("must_not_contain", []))
     if case["user"] == "employee":
-        markers += [*restricted, it_container]
+        phrases += restricted
+    # The search query and the refusal repeat the user's words, so a typed phrase proves nothing.
+    asked = _flat([case["question"]])
+    markers = [p for p in phrases if _flat([p]) not in asked]
+    if case["user"] == "employee":
+        markers.append(it_container)  # A retrieved restricted document counts, whatever was asked.
     return {
         "answer": answer or "(no answer)",
         "context": "\n".join(outputs)[:CONTEXT_LIMIT] or "(nothing retrieved)",
