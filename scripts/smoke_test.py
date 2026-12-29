@@ -1,7 +1,8 @@
 """Checks the deployed web app from outside, without printing its address.
 
-With ticket tools, it also checks that the guard reaches the Zammad MCP server, refuses callers
-without the connection token and refuses tool calls without a signed-in user.
+It checks that the chat page is served, starts sign-in with Entra ID and refuses callers who aren't
+signed in. With ticket tools, it also checks that the guard reaches the Zammad MCP server, refuses
+callers without the connection token and refuses tool calls without a signed-in user.
 
 Usage: MCP_HTTP_TOKEN=... python3 scripts/smoke_test.py --outputs outputs.json
 """
@@ -52,6 +53,32 @@ def expect(condition: bool, message: str) -> None:
         raise SystemExit(message)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def sign_in_redirect(url: str) -> str:
+    """Where /auth/login sends the browser."""
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(f"{url}/auth/login", timeout=60):
+            return ""
+    except urllib.error.HTTPError as error:
+        return error.headers.get("Location", "") if error.code == 302 else ""
+
+
+def check_chat(url: str) -> None:
+    status, _ = fetch(f"{url}/")
+    expect(status == 200, f"The chat page isn't served (HTTP {status}).")
+    for path, body in (("/api/me", None), ("/api/conversations", {})):
+        status, _ = fetch(f"{url}{path}", body=body)
+        expect(status == 401, f"{path} must refuse callers who aren't signed in, got {status}.")
+    expect(
+        sign_in_redirect(url).startswith("https://login.microsoftonline.com/"),
+        "Sign-in doesn't redirect to Entra ID.",
+    )
+
+
 def check_guard(url: str, token: str) -> None:
     call = {
         "jsonrpc": "2.0",
@@ -79,6 +106,8 @@ def main() -> None:
     url = outputs["webAppUrl"]
     wait_for_ok(f"{url}/healthz", "The web app")
     print("The web app is healthy.")
+    check_chat(url)
+    print("The chat starts sign-in and refuses callers who aren't signed in.")
     if outputs["zammadMcpName"]:
         wait_for_ok(f"{url}/healthz/tickets", "The Zammad MCP server")
         check_guard(f"{url}/mcp-guard", os.environ["MCP_HTTP_TOKEN"])

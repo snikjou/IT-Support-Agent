@@ -12,4 +12,5 @@ param zammadUrl = readEnvironmentVariable('ZAMMAD_URL', '')
 param zammadApiToken = readEnvironmentVariable('ZAMMAD_API_TOKEN', '')
 param mcpHttpToken = readEnvironmentVariable('MCP_HTTP_TOKEN', '')
 param webImage = readEnvironmentVariable('WEB_IMAGE', '')
+param entraClientId = readEnvironmentVariable('ENTRA_CLIENT_ID', '')
 param chatCapacity = 100

@@ -165,7 +165,7 @@ Documents and ticket text can carry injected instructions, so ownership and conf
 
 - End users get no Foundry role: it would let them call the agent without the web app, and Foundry User can read connection secrets.
 - Keys and local authentication are disabled on Foundry, Search, storage, registry and Application Insights.
-- App registrations (one per environment): single tenant, user assignment required, delegated permissions for Azure AI Search and Azure Storage, with admin consent.
+- App registrations (one per environment): single tenant, user assignment required, delegated permissions for Azure AI Search and Azure Storage and for the app's own `access_as_user` scope (the on-behalf-of exchange), with admin consent.
 - This repository uses GitHub's immutable OIDC subject, `repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:<env>`. Bootstrap reads each repository's setting, so forks with either format work.
 
 ## 6. Infrastructure

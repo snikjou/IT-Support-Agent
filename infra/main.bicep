@@ -20,6 +20,9 @@ param usersGroupId string
 @description('Object ID of the Entra group that may also read IT staff documents.')
 param itStaffGroupId string
 
+@description('App registration of this environment, for sign-in. Empty deploys without the web chat.')
+param entraClientId string = ''
+
 @description('Resource ID of your existing storage account with the documents. Empty creates one with samples.')
 param docsStorageAccountId string = ''
 
@@ -58,6 +61,8 @@ var createDocumentStorage = empty(docsStorageAccountId)
 var ticketing = !empty(zammadUrl) && !empty(zammadApiToken) && !empty(mcpHttpToken)
 var zammadMcpName = 'ca-${prefix}-mcp-${env}'
 var webAppName = 'ca-${prefix}-${env}'
+var sampleDocsName = 'docs${take(replace(prefix, '-', ''), 10)}${env}${suffix}'
+var docsAccountName = createDocumentStorage ? sampleDocsName : last(split(docsStorageAccountId, '/'))
 
 resource webIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' existing = {
   scope: sharedGroup
@@ -110,7 +115,7 @@ module appStorage 'modules/app-storage.bicep' = {
 module documents 'modules/documents.bicep' = if (createDocumentStorage) {
   name: 'documents'
   params: {
-    name: 'docs${take(replace(prefix, '-', ''), 10)}${env}${suffix}'
+    name: sampleDocsName
     location: location
     tags: tags
     allStaffContainer: allStaffContainer
@@ -172,6 +177,12 @@ module webApp 'modules/web-app.bicep' = if (!empty(webImage)) {
     minReplicas: env == 'prod' ? 1 : 0
     mcpHttpToken: mcpHttpToken
     ticketAssertionKey: ticketAssertionKey
+    publicUrl: 'https://${webAppName}.${containerEnvironment.properties.defaultDomain}'
+    entraClientId: entraClientId
+    projectEndpoint: foundry.outputs.projectEndpoint
+    docsBlobUrl: 'https://${docsAccountName}.blob.${environment().suffixes.storage}'
+    allStaffContainer: allStaffContainer
+    itStaffContainer: itStaffContainer
   }
 }
 

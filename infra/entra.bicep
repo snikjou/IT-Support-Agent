@@ -24,14 +24,16 @@ param assignGroupsToApps bool = true
 
 var namePrefix = '${prefix}-${suffix}'
 var userImpersonation = 'user_impersonation'
+// The web app's own scope: it exchanges a token for this on behalf of the user (src/app/web_auth.py).
+var apiScope = 'access_as_user'
 var signInScopes = [
   'openid'
   'profile'
   'offline_access'
 ]
 
-resource foundryApi 'Microsoft.Graph/servicePrincipals@v1.0' existing = {
-  appId: '18a66f5f-dbdf-4c17-9dd7-1634712a9cbe' // https://ai.azure.com
+resource searchApi 'Microsoft.Graph/servicePrincipals@v1.0' existing = {
+  appId: '880da380-985e-4198-81b9-e05b1cc53158' // Azure AI Search
 }
 
 resource storageApi 'Microsoft.Graph/servicePrincipals@v1.0' existing = {
@@ -76,12 +78,27 @@ resource apps 'Microsoft.Graph/applications@v1.0' = [
         }
       ]
     }
+    api: {
+      requestedAccessTokenVersion: 2
+      oauth2PermissionScopes: [
+        {
+          id: guid(namePrefix, env.name, apiScope)
+          value: apiScope
+          type: 'User'
+          isEnabled: true
+          adminConsentDisplayName: 'Use the IT support agent as the signed-in user'
+          adminConsentDescription: 'Lets the web chat act for the signed-in user.'
+          userConsentDisplayName: 'Use the IT support agent as you'
+          userConsentDescription: 'Lets the web chat act for you.'
+        }
+      ]
+    }
     requiredResourceAccess: [
       {
-        resourceAppId: foundryApi.appId
+        resourceAppId: searchApi.appId
         resourceAccess: [
           {
-            id: filter(foundryApi.oauth2PermissionScopes, s => s.value == userImpersonation)[0].id
+            id: filter(searchApi.oauth2PermissionScopes, s => s.value == userImpersonation)[0].id
             type: 'Scope'
           }
         ]
@@ -147,11 +164,22 @@ resource itStaffAssignments 'Microsoft.Graph/appRoleAssignedTo@v1.0' = [
   }
 ]
 
-resource foundryConsent 'Microsoft.Graph/oauth2PermissionGrants@v1.0' = [
+// The app's permission to call itself. It can't be listed in requiredResourceAccess above,
+// because the app ID doesn't exist yet there.
+resource apiConsent 'Microsoft.Graph/oauth2PermissionGrants@v1.0' = [
   for (env, i) in environments: if (grantAdminConsent) {
     clientId: servicePrincipals[i].id
     consentType: 'AllPrincipals'
-    resourceId: foundryApi.id
+    resourceId: servicePrincipals[i].id
+    scope: apiScope
+  }
+]
+
+resource searchConsent 'Microsoft.Graph/oauth2PermissionGrants@v1.0' = [
+  for (env, i) in environments: if (grantAdminConsent) {
+    clientId: servicePrincipals[i].id
+    consentType: 'AllPrincipals'
+    resourceId: searchApi.id
     scope: userImpersonation
   }
 ]

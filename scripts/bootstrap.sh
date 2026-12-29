@@ -30,7 +30,7 @@ providers=(
   Microsoft.ManagedIdentity Microsoft.Network Microsoft.OperationalInsights Microsoft.Search Microsoft.Storage
 )
 # Resource apps whose delegated permissions the web app requests.
-resource_apps=(18a66f5f-dbdf-4c17-9dd7-1634712a9cbe e406a681-f3d4-42a8-90b6-c2b029497af1)
+resource_apps=(880da380-985e-4198-81b9-e05b1cc53158 e406a681-f3d4-42a8-90b6-c2b029497af1)
 # Variables that identify your tenant or resources. Each also becomes a secret, so workflow logs mask it.
 masked_names=(
   AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID CONTAINER_REGISTRY_NAME ENTRA_CLIENT_ID
@@ -415,7 +415,7 @@ Done. Next steps:
   2. Add people to the groups $prefix-$suffix-users and $prefix-$suffix-it-staff.
 EOF
 if [[ $consent != true ]]; then
-  echo '  3. Have an administrator grant consent: rerun with --grant-admin-consent, or use App registrations > API permissions.'
+  echo '  3. Sign-in needs consent: have an administrator rerun this with --grant-admin-consent.'
 fi
 if [[ $skip_groups == true ]]; then
   echo '  Groups were not assigned to the apps: assign users under Enterprise applications > Users and groups.'
