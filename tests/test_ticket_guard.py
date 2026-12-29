@@ -267,6 +267,29 @@ def test_guard_over_http(zammad, store):
         assert client.get("/healthz/tickets").status_code == 200
 
 
+def test_ticket_calls_are_traced_by_conversation_without_content(zammad, store, spans):
+    run(store.confirm(ALICE, "approval-1", TICKET))
+    signed_in = {
+        "Authorization": f"Bearer {TOKEN}",
+        ASSERTION_HEADER: issue_assertion(KEY, ALICE, "conv_9"),
+    }
+    create = {"name": "zammad_create_ticket", "arguments": TICKET}
+    other = {"name": "zammad_get_ticket", "arguments": {"ticketId": 2}}
+    with TestClient(create_app(ENV, upstream=zammad, confirmations=store)) as client:
+        rpc(client, "tools/call", create, **signed_in)
+        rpc(client, "tools/call", other, **signed_in)
+
+    created, denied = spans.get_finished_spans()
+    assert dict(created.attributes) == {
+        "gen_ai.tool.name": "zammad_create_ticket",
+        "conversation.id": "conv_9",
+        "tool.outcome": "ok",
+        "ticket.number": "50000",
+    }
+    assert denied.attributes["tool.outcome"] == "refused"
+    assert "VPN" not in created.to_json() + denied.to_json()
+
+
 def test_without_zammad_there_is_no_guard():
     with TestClient(create_app({})) as client:
         assert client.get("/healthz").status_code == 200

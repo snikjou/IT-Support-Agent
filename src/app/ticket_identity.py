@@ -32,20 +32,24 @@ def _require_key(key: str) -> None:
         raise ValueError("The ticket assertion key must be at least 32 characters.")
 
 
-def issue_assertion(key: str, user: str, now: float | None = None) -> str:
+def issue_assertion(
+    key: str, user: str, conversation_id: str = "", now: float | None = None
+) -> str:
     _require_key(key)
     issued = int(time.time() if now is None else now)
     claims = {
         "iss": ISSUER,
         "aud": AUDIENCE,
         "sub": normalize_user(user),
+        "cid": conversation_id,
         "iat": issued,
         "exp": issued + LIFETIME_SECONDS,
     }
     return jwt.encode(claims, key, algorithm="HS256")
 
 
-def verify_assertion(key: str, token: str | None) -> str:
+def read_assertion(key: str, token: str | None) -> tuple[str, str]:
+    """The signed-in user, and the conversation the assertion was issued for (for traces)."""
     _require_key(key)
     if not token:
         raise IdentityError("Tickets need a signed-in user.")
@@ -60,4 +64,8 @@ def verify_assertion(key: str, token: str | None) -> str:
         )
     except jwt.InvalidTokenError as error:
         raise IdentityError("The sign-in proof for tickets is invalid or expired.") from error
-    return normalize_user(claims["sub"])
+    return normalize_user(claims["sub"]), str(claims.get("cid") or "")
+
+
+def verify_assertion(key: str, token: str | None) -> str:
+    return read_assertion(key, token)[0]

@@ -26,6 +26,7 @@ FLAGS = {
     "storage": ("--docs-storage-account-id", "-DocsStorageAccountId"),
     "zammad": ("--zammad-url", "-ZammadUrl"),
     "reviewer": ("--prod-reviewer", "-ProdReviewer"),
+    "retention": ("--log-retention-days", "-LogRetentionDays"),
     "consent": ("--grant-admin-consent", "-GrantAdminConsent"),
     "grant_storage": ("--grant-existing-storage-access", "-GrantExistingStorageAccess"),
     "plan": ("--plan", "-Plan"),
@@ -280,6 +281,7 @@ def test_refuses_resource_groups_it_did_not_create(sandbox, shell):
         {"zammad": "http://zammad.example.com"},
         {"storage": "stdocsexample"},
         {"grant_storage": True},
+        {"retention": "7"},
     ],
 )
 def test_rejects_invalid_input_before_calling_anything(sandbox, shell, options):
@@ -295,6 +297,7 @@ def test_both_scripts_make_the_same_changes(tmp_path):
         "storage": STORAGE_ID,
         "grant_storage": True,
         "zammad": "https://zammad.example.com",
+        "retention": "90",
     }
     changes = []
     for name in ("bash", next(s for s in SHELLS if s != "bash")):

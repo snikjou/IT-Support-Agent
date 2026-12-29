@@ -15,6 +15,7 @@ Usage: ./scripts/bootstrap.sh --subscription ID --location REGION [options]
   --it-docs-container NAME        Documents for IT staff (default: it-staff-documents)
   --zammad-url URL                Zammad site address (https); omit to deploy without ticket tools
   --prod-reviewer LOGIN           GitHub user who approves production (default: you)
+  --log-retention-days DAYS       Days that logs and traces are kept, 30-730 (default: 30)
   --grant-admin-consent           Grant tenant-wide consent to the web app permissions
   --grant-existing-storage-access Create the IT staff container and add role assignments on your storage account
   --skip-group-assignment         Don't assign groups to the apps (needed without Entra ID P1)
@@ -63,6 +64,7 @@ docs_container='policies-and-operational-procedures'
 it_container='it-staff-documents'
 zammad_url=''
 reviewer=''
+retention=30
 consent=false
 grant_storage=false
 skip_groups=false
@@ -92,6 +94,7 @@ while (($#)); do
         --it-docs-container) it_container=$2 ;;
         --zammad-url) zammad_url=$2 ;;
         --prod-reviewer) reviewer=$2 ;;
+        --log-retention-days) retention=$2 ;;
         *) die "Unknown option $1." ;;
       esac
       shift
@@ -121,6 +124,9 @@ if [[ -n $reviewer ]]; then
   matches "$reviewer" '^[A-Za-z0-9-]{1,39}$' || die 'Invalid value for --prod-reviewer.'
 fi
 reviewer_requested=${reviewer:+true}
+if ! matches "$retention" '^[1-9][0-9]{1,2}$' || ((retention < 30 || retention > 730)); then
+  die 'Invalid value for --log-retention-days: 30-730.'
+fi
 if [[ -n $storage_id ]]; then
   shopt -s nocasematch
   matches "$storage_id" '^/subscriptions/[0-9a-f-]{36}/resourceGroups/[a-z0-9._()-]+/providers/Microsoft\.Storage/storageAccounts/[a-z0-9]{3,24}$' ||
@@ -245,7 +251,8 @@ foundation_parameters=$(write_parameters foundation \
   "location=\"$location\"" \
   "prefix=\"$prefix\"" \
   "githubRepository=\"$repo\"" \
-  "githubSubjectPrefix=\"$subject_prefix\"")
+  "githubSubjectPrefix=\"$subject_prefix\"" \
+  "logRetentionDays=$retention")
 
 if [[ $plan == true ]]; then
   az deployment sub what-if --subscription "$subscription" --location "$location" --template-file infra/foundation.bicep --parameters "$foundation_parameters"

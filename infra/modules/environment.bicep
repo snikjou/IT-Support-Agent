@@ -41,6 +41,8 @@ resource workspace 'Microsoft.OperationalInsights/workspaces@2025-07-01' = {
     retentionInDays: logRetentionDays
     features: {
       disableLocalAuth: true
+      // Reading logs and traces takes a role on the workspace, not just on a resource that logs to it.
+      enableLogAccessUsingOnlyResourcePermissions: false
     }
   }
 }

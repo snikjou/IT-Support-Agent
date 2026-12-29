@@ -11,9 +11,11 @@ from html.parser import HTMLParser
 
 from mcp import types
 from mcp.server.lowlevel import Server
+from opentelemetry.trace import SpanKind, Status, StatusCode
 
+from app import tracing
 from app.confirmations import PRIORITIES, InvalidTicketError, normalize_ticket
-from app.ticket_identity import ASSERTION_HEADER, IdentityError, verify_assertion
+from app.ticket_identity import ASSERTION_HEADER, IdentityError, read_assertion
 from app.zammad_upstream import UpstreamError
 
 log = logging.getLogger(__name__)
@@ -195,17 +197,30 @@ def mcp_server(guard: TicketGuard, assertion_key: str) -> Server:
         return types.ListToolsResult(tools=TOOLS)
 
     async def call_tool(context, params) -> types.CallToolResult:
-        try:
-            token = context.request.headers.get(ASSERTION_HEADER)
-            user = verify_assertion(assertion_key, token)
-            data = await guard.call(user, params.name, params.arguments or {})
-        except (IdentityError, GuardError, InvalidTicketError) as error:
-            log.info("ticket tool %s refused: %s", params.name, type(error).__name__)
-            return _result(str(error), is_error=True)
-        except Exception as error:
-            # Only the type: messages and tracebacks can carry ticket content.
-            log.warning("ticket tool %s failed: %s", params.name, type(error).__name__)
-            return _result("The ticket system is unavailable right now.", is_error=True)
-        return _result(json.dumps(data))
+        tool = params.name if params.name in {t.name for t in TOOLS} else "unknown"
+        with tracing.span(f"ticket {tool}", {"gen_ai.tool.name": tool}, SpanKind.SERVER) as current:
+            try:
+                token = context.request.headers.get(ASSERTION_HEADER)
+                user, conversation_id = read_assertion(assertion_key, token)
+                current.set_attribute("conversation.id", conversation_id)
+                data = await guard.call(user, params.name, params.arguments or {})
+            except (IdentityError, GuardError, InvalidTicketError) as error:
+                log.info("ticket tool %s refused: %s", params.name, type(error).__name__)
+                current.set_attributes(
+                    {"tool.outcome": "refused", "error.type": type(error).__name__}
+                )
+                return _result(str(error), is_error=True)
+            except Exception as error:
+                # Only the type: messages and tracebacks can carry ticket content.
+                log.warning("ticket tool %s failed: %s", params.name, type(error).__name__)
+                current.set_attributes(
+                    {"tool.outcome": "failed", "error.type": type(error).__name__}
+                )
+                current.set_status(Status(StatusCode.ERROR))
+                return _result("The ticket system is unavailable right now.", is_error=True)
+            current.set_attribute("tool.outcome", "ok")
+            if tool == "zammad_create_ticket":
+                current.set_attribute("ticket.number", str(data.get("number")))
+            return _result(json.dumps(data))
 
     return Server("ticket-guard", on_list_tools=list_tools, on_call_tool=call_tool)

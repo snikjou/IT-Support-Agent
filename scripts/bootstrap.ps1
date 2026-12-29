@@ -29,6 +29,8 @@ param(
     [string] $ZammadUrl,
     # GitHub user who approves production; defaults to you
     [string] $ProdReviewer,
+    # Days that logs and traces are kept
+    [ValidateRange(30, 730)][int] $LogRetentionDays = 30,
     [switch] $GrantAdminConsent,
     # Allows creating the IT-staff container and adding role assignments on your existing storage account
     [switch] $GrantExistingStorageAccess,
@@ -208,6 +210,7 @@ Creates or updates:
         prefix              = $Prefix
         githubRepository    = $Repository
         githubSubjectPrefix = $subjectPrefix
+        logRetentionDays    = $LogRetentionDays
     }
 
     if ($Plan) {

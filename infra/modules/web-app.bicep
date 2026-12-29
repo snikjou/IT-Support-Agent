@@ -31,6 +31,9 @@ param docsBlobUrl string
 param allStaffContainer string
 param itStaffContainer string
 
+@description('Application Insights connection string for traces.')
+param appInsightsConnectionString string
+
 @secure()
 param mcpHttpToken string
 
@@ -90,6 +93,7 @@ resource app 'Microsoft.App/containerApps@2026-01-01' = {
               { name: 'DOCS_BLOB_URL', value: docsBlobUrl }
               { name: 'DOCS_CONTAINER_ALL', value: allStaffContainer }
               { name: 'DOCS_CONTAINER_IT', value: itStaffContainer }
+              { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appInsightsConnectionString }
             ],
             ticketing
               ? [
