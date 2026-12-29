@@ -95,8 +95,8 @@ def roll_back(outputs: dict, group: str, digest: str, version: str) -> str:
     deploy_agent.pin_version(project, version)
 
     return (
-        f"- Web image: `{previous_digest or 'unknown'}` → `{digest}`\n"
-        f"- Agent version: `{previous_version}` → `{version}`\n\n{NOT_RESTORED}\n"
+        f"- Web image: `{previous_digest or 'unknown'}` -> `{digest}`\n"
+        f"- Agent version: `{previous_version}` -> `{version}`\n\n{NOT_RESTORED}\n"
     )
 
 

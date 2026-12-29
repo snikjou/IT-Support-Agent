@@ -58,8 +58,9 @@ def test_rollback_restores_the_image_and_pins_the_agent_version(app):
 
     assert app["updates"] == [f"reg.example/web@{OLD_DIGEST}"]
     assert app["pinned"] == ["1"]
-    assert f"`{DIGEST}` → `{OLD_DIGEST}`" in summary
-    assert "`2` → `1`" in summary
+    assert f"`{DIGEST}` -> `{OLD_DIGEST}`" in summary
+    assert "`2` -> `1`" in summary
+    assert summary.isascii()  # Windows consoles can't print other characters when piped.
 
 
 @pytest.mark.parametrize(
