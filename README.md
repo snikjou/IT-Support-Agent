@@ -2,15 +2,15 @@
 This repository contains the code for the IT support agent, the running example in my book on Forward Deployed Engineering (Packt). The agent helps employees resolve common IT issues in a portal chat. It answers questions with a link to the source and creates a ticket only after the user confirms the details.
 
 > **Status: under construction.** The repository has the bootstrap scripts, CI and a workflow that
-> deploys the Azure infrastructure to test. The application and the agent aren't here yet, so there
-> is nothing to chat with. The design is in [docs/PLAN.md](docs/PLAN.md).
+> deploys the Azure infrastructure and the knowledge base to test. The application and the agent
+> aren't here yet, so there is nothing to chat with. The design is in [docs/PLAN.md](docs/PLAN.md).
 
 ## Target architecture
 
 ```mermaid
 flowchart LR
   U[Browser] -->|Entra sign-in| W[Container App<br/>web chat + backend]
-  W -->|user token| A[Foundry Agent Service<br/>one agent]
+  W -->|managed identity + user search token| A[Foundry Agent Service<br/>one agent]
   A --> K[Foundry IQ knowledge base<br/>knowledge_base_retrieve only]
   K --> S[(Azure AI Search)]
   S -.-> B[(Blob containers<br/>one per audience)]
@@ -159,6 +159,26 @@ estimated at $200–240 a month, mostly Azure AI Search; see [docs/PLAN.md](docs
 In the test resource group: a Foundry account and project with a content filter and two model
 deployments, Azure AI Search (Basic, keys disabled), a storage account for pending ticket
 confirmations, Application Insights, the project connections and, with Zammad, the MCP server.
+Then [`scripts/deploy_knowledge.py`](scripts/deploy_knowledge.py) creates one blob knowledge
+source per audience and the knowledge base. These have no Bicep resource type. The script stops,
+and removes the knowledge base, if a search index doesn't filter results by user. It reindexes
+daily; run it with `--rebuild` after deleting documents.
+
+### Permission tests
+
+The workflow runs [`tests/e2e`](tests/e2e) when the `test` environment has two test users, and
+warns when it doesn't. Create two users without any Azure role, both in the users group and one
+also in the IT staff group. Register an authenticator app for each, then add these environment
+secrets:
+
+- `E2E_EMPLOYEE_USERNAME`, `E2E_EMPLOYEE_PASSWORD`, `E2E_EMPLOYEE_TOTP_SECRET`
+- `E2E_IT_STAFF_USERNAME`, `E2E_IT_STAFF_PASSWORD`, `E2E_IT_STAFF_TOTP_SECRET`
+- With your own documents, also `E2E_RESTRICTED_QUESTION` and `E2E_RESTRICTED_MARKER`: a question
+  that only an IT staff document answers, and a word that appears only in that answer.
+
+The tests call the agent as a service principal or managed identity, like the web app, and fail when
+Azure CLI is signed in as a user. For a user caller, Agent Service replaces the search token the
+application passes with one for the caller, so the caller sees whatever their own roles allow.
 
 The confirmations storage account sits in the [network security
 perimeter](https://learn.microsoft.com/en-us/azure/private-link/network-security-perimeter-concepts)
@@ -181,7 +201,7 @@ storage must be reachable by them:
 | Used now | Version |
 |---|---|
 | `Microsoft.Insights/diagnosticSettings` API | `2021-05-01-preview` |
-| Foundry IQ knowledge base MCP endpoint (configured in a project connection) | `2026-11-01-preview` |
+| Foundry IQ knowledge base MCP endpoint | `2026-11-01-preview` |
 | `RemoteTool` project connections | ARM `2026-11-01` |
 
 The finished solution will also depend on preview features of Foundry agents; they are listed in

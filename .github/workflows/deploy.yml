@@ -42,6 +42,7 @@ jobs:
       MASK_IT_STAFF_GROUP_ID: ${{ secrets.IT_STAFF_GROUP_ID }}
       MASK_DOCS_STORAGE_ACCOUNT_ID: ${{ secrets.DOCS_STORAGE_ACCOUNT_ID }}
       MASK_ZAMMAD_URL: ${{ secrets.ZAMMAD_URL }}
+      HAS_TEST_USERS: ${{ secrets.E2E_EMPLOYEE_USERNAME != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,7 +139,8 @@ jobs:
           az deployment group what-if --resource-group "rg-$RESOURCE_PREFIX-test" \
             --parameters infra/params/test.bicepparam --no-pretty-print --only-show-errors > "$RUNNER_TEMP/whatif.json"
           # Unresolved IDs are expressions such as [extensionResourceId(scope, type, name)].
-          jq -r '.changes[]
+          # What-if lists resources that have a condition, such as the Zammad MCP server, under potentialChanges.
+          jq -r '(.changes[], (.potentialChanges[]? | .changeType |= "Potential" + .))
             | .resourceId as $id
             | (if $id | startswith("[") then $id | split(", ")[1] // "?" | gsub("[^A-Za-z./]"; "")
                else ($id | split("/providers/") | last | split("/")) as $p
@@ -174,3 +176,36 @@ jobs:
               "source links can't open. Set DOCS_STORAGE_ACCOUNT_ID to an account your users can reach."
             exit 1
           fi
+
+      - name: Load sample documents
+        if: vars.DOCS_STORAGE_ACCOUNT_ID == ''
+        run: python3 scripts/load_samples.py --outputs "$RUNNER_TEMP/outputs.json"
+
+      # Knowledge sources and the knowledge base have no Bicep resource type.
+      - name: Set up the knowledge base
+        run: python3 scripts/deploy_knowledge.py --outputs "$RUNNER_TEMP/outputs.json"
+
+      - name: Warn that permission tests are skipped
+        if: env.HAS_TEST_USERS != 'true'
+        run: echo "::warning::Permission tests skipped, because no E2E test users are configured. See the README."
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: env.HAS_TEST_USERS == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Permission tests
+        if: env.HAS_TEST_USERS == 'true'
+        env:
+          E2E_EMPLOYEE_USERNAME: ${{ secrets.E2E_EMPLOYEE_USERNAME }}
+          E2E_EMPLOYEE_PASSWORD: ${{ secrets.E2E_EMPLOYEE_PASSWORD }}
+          E2E_EMPLOYEE_TOTP_SECRET: ${{ secrets.E2E_EMPLOYEE_TOTP_SECRET }}
+          E2E_IT_STAFF_USERNAME: ${{ secrets.E2E_IT_STAFF_USERNAME }}
+          E2E_IT_STAFF_PASSWORD: ${{ secrets.E2E_IT_STAFF_PASSWORD }}
+          E2E_IT_STAFF_TOTP_SECRET: ${{ secrets.E2E_IT_STAFF_TOTP_SECRET }}
+          E2E_RESTRICTED_QUESTION: ${{ secrets.E2E_RESTRICTED_QUESTION }}
+          E2E_RESTRICTED_MARKER: ${{ secrets.E2E_RESTRICTED_MARKER }}
+        run: |
+          pip install --quiet -r requirements-dev.txt -r requirements-e2e.txt
+          playwright install --with-deps chromium > /dev/null
+          E2E_OUTPUTS="$RUNNER_TEMP/outputs.json" pytest -q --tb=short tests/e2e

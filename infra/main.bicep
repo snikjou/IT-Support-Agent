@@ -154,6 +154,7 @@ output openAiEndpoint string = foundry.outputs.openAiEndpoint
 output chatDeploymentName string = foundry.outputs.chatDeploymentName
 output embeddingDeploymentName string = foundry.outputs.embeddingDeploymentName
 output searchEndpoint string = search.outputs.endpoint
+output searchIdentityId string = searchIdentity.id
 output knowledgeBaseName string = knowledgeBaseName
 output knowledgeConnectionName string = connections.outputs.knowledgeConnectionName
 output ticketConnectionName string = connections.outputs.ticketConnectionName

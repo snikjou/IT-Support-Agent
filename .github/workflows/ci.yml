@@ -118,4 +118,4 @@ jobs:
       - name: pip-audit
         run: |
           pip install --quiet -r requirements-dev.txt
-          pip-audit -r requirements-dev.txt
+          pip-audit -r requirements-dev.txt -r requirements-e2e.txt
