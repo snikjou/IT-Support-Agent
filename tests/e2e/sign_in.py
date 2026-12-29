@@ -34,37 +34,66 @@ def _complete_in_browser(code: str, username: str, password: str, secret: str) -
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
+        step = "the device code"
         try:
             page = browser.new_page()
             page.set_default_timeout(60_000)
             page.goto(DEVICE_LOGIN)
             page.fill("input[name=otc]", code)
             page.click("input[type=submit]")
+            step = "the username"
             page.fill("input[name=loginfmt]", username)
             page.click("input[type=submit]")
+            step = "the password"
             page.fill("input[name=passwd]", password)
             page.click("input[type=submit]")
+            step = "the authenticator code"
             otp = page.locator("input[name=otc]")
             otp.wait_for()
             otp.fill(totp(secret))
             page.click("input[type=submit]")
-            # "Stay signed in?" and "Are you trying to sign in to Microsoft Azure CLI?"
+            step = "the confirmation"
+            # Skips the optional passkey prompt, then approves the device sign-in that this
+            # process started.
             done = page.get_by_text("You have signed in")
+            prompts = [
+                page.get_by_role("link", name="Not now", exact=True),
+                page.locator("#idBtn_Approve"),
+                *(
+                    page.get_by_role("button", name=name, exact=True)
+                    for name in ("Not now", "Continue", "Yes", "No")
+                ),
+            ]
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline and not done.count():
-                for name in ("Continue", "Yes", "No"):
-                    button = page.locator(f"input[type=submit][value='{name}']")
+                for button in prompts:
                     if button.count() and button.first.is_visible():
                         button.first.click()
                         break
                 page.wait_for_timeout(1000)
+            if not done.count():
+                raise TimeoutError
+        except Exception as error:
+            # Playwright's messages can quote the typed values, so they're dropped.
+            raise RuntimeError(
+                f"The test user's sign-in failed at {step} ({type(error).__name__})."
+            ) from None
         finally:
             browser.close()
 
 
+def _kill(process: subprocess.Popen) -> None:
+    # On Windows, az is a batch file, so its Python child needs killing too.
+    if os.name == "nt":
+        taskkill = os.path.join(os.environ["SystemRoot"], "System32", "taskkill.exe")
+        subprocess.run([taskkill, "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+    else:
+        process.kill()
+
+
 def access_token(resource: str, username: str, password: str, secret: str) -> str:
     az = shutil.which("az")
-    with tempfile.TemporaryDirectory() as profile:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
         env = os.environ | {
             "AZURE_CONFIG_DIR": profile,
             "AZURE_CORE_LOGIN_EXPERIENCE_V2": "off",
@@ -90,7 +119,7 @@ def access_token(resource: str, username: str, password: str, secret: str) -> st
                 raise RuntimeError("The test user's sign-in failed.")
         finally:
             if login.poll() is None:
-                login.kill()
+                _kill(login)
         command = [az, "account", "get-access-token", "--resource", resource]
         result = subprocess.run(
             [*command, "--query", "accessToken", "--output", "tsv"],

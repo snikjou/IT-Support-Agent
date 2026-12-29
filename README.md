@@ -176,6 +176,10 @@ secrets:
 - With your own documents, also `E2E_RESTRICTED_QUESTION` and `E2E_RESTRICTED_MARKER`: a question
   that only an IT staff document answers, and a word that appears only in that answer.
 
+The tests call the agent as a service principal or managed identity, like the web app, and fail when
+Azure CLI is signed in as a user. For a user caller, Agent Service replaces the search token the
+application passes with one for the caller, so the caller sees whatever their own roles allow.
+
 The confirmations storage account sits in the [network security
 perimeter](https://learn.microsoft.com/en-us/azure/private-link/network-security-perimeter-concepts)
 that bootstrap creates, which admits only managed identities from your subscription. This also

@@ -2,6 +2,9 @@
 
 Azure AI Search returns unfiltered results when a query carries no user token, so every agent call
 goes through `structured_inputs`, which refuses anything but a current user token for Search.
+
+Call the agent with the web app's managed identity. For a user caller, Agent Service sets the
+header from the caller's own identity and ignores the passed token.
 """
 
 import base64

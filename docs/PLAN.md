@@ -86,8 +86,9 @@ flowchart LR
 - One container and knowledge source per audience (`<all-employees-container>`, `<it-staff-container>`), ingested with `rbacScope`.
 - A security group gets Storage Blob Data Reader on its container. Anyone who inherits a blob data role from the account, resource group or subscription sees everything, so test users must have none.
 - **Fail closed.** The backend returns 401 without a valid user token, before any Foundry call, and never calls the agent without the user's Search token. End users get no Foundry or AI Search roles, so they can't call the agent with a blank or forged token.
-- Learn pages disagree on a query without the header (unfiltered, or public content only). I treat it as unfiltered and test it.
-- **Not yet proven:** that Agent Service forwards the user token for a prompt agent called this way. It is documented, and Phase 4 proves it with a throwaway agent and two users before anything is built on it. If it fails, I stop and bring options.
+- Learn pages disagree on a query without the header (unfiltered, or public content only). I treat it as unfiltered, although in testing it returned nothing.
+- **Verified in Phase 4:** called with a managed identity, Agent Service forwards the passed token. Employees got only shared documents, IT staff also restricted ones, an invalid token got nothing, and a missing one was refused. The passed value didn't appear in stored responses, conversations or telemetry.
+- **The caller must not be a user.** For a user caller, Agent Service sets the header from the caller's own identity and ignores the passed token. The backend therefore calls with its managed identity, and the permission tests run as the deployment identity.
 - Blobs aren't public, so source links point to a backend route that reads the file with the user's own Storage token, limited to the configured containers.
 - The backend accepts only conversation IDs it issued to that user.
 

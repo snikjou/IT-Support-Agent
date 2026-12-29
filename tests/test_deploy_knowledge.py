@@ -20,7 +20,7 @@ def test_knowledge_source_ingests_permissions(hns, options):
 
     assert parameters["isADLSGen2"] is hns
     assert parameters["ingestionParameters"]["ingestionPermissionOptions"] == options
-    assert parameters["connectionString"] == "ResourceId=/subscriptions/s/id;"
+    assert parameters["connectionString"] == "ResourceId=/subscriptions/s/id"
 
 
 def index(option="enabled", filters=("rbacScope",)):

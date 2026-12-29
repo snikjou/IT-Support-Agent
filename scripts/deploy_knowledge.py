@@ -38,7 +38,9 @@ def knowledge_source_definition(
         "kind": "azureBlob",
         "description": description,
         "azureBlobParameters": {
-            "connectionString": f"ResourceId={storage_id};",
+            # No trailing ";": the indexer copies it into each document's rbacScope, which then
+            # matches no container, and every user gets no results.
+            "connectionString": f"ResourceId={storage_id}",
             "containerName": container,
             "isADLSGen2": hns,
             "ingestionParameters": {

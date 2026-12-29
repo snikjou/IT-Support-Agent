@@ -2,10 +2,14 @@
 
 Runs against a deployed environment with two test users: an employee and a member of IT staff. Set
 E2E_OUTPUTS to the deployment outputs and E2E_{EMPLOYEE,IT_STAFF}_{USERNAME,PASSWORD,TOTP_SECRET}.
+Sign in to Azure CLI as a service principal or managed identity, like the web app and the workflow:
+for a user caller, Agent Service replaces the passed search token with the caller's own.
 """
 
+import base64
 import json
 import os
+import re
 import uuid
 
 import pytest
@@ -48,6 +52,9 @@ def agent(outputs):
     project = outputs["projectEndpoint"]
     name = f"permission-test-{uuid.uuid4().hex[:8]}"
     token = get_token("https://ai.azure.com")
+    payload = token.split(".")[1]
+    if "scp" in json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))):
+        pytest.fail("Run as a service principal or managed identity, not as a user.", pytrace=False)
     definition = {
         "kind": "prompt",
         "model": outputs["chatDeploymentName"],
@@ -108,20 +115,22 @@ def ask(agent, question, inputs):
         delay=30,
     )
     calls = [item for item in response.get("output", []) if item.get("type") == "mcp_call"]
+    retrieved = " ".join(str(call.get("output") or "") for call in calls).lower()
+    containers = re.findall(r"\.blob\.core\.[\w.]+/([\w-]+)/", retrieved)
     text = json.dumps(response).lower()
     return {
         "retrievals": len(calls),
-        "successful": sum(bool(call.get("output") and not call.get("error")) for call in calls),
         "failed": sum(bool(call.get("error")) for call in calls),
+        "documents": len(containers),
         "restricted": [marker for marker in RESTRICTED if marker.lower() in text],
-        "shared": ALL_CONTAINER.lower() in text,
+        "shared": ALL_CONTAINER.lower() in containers,
     }
 
 
 def test_it_staff_retrieve_restricted_content(agent, search_tokens):
     summary = ask(agent, RESTRICTED_QUESTION, structured_inputs(search_tokens["IT_STAFF"]))
 
-    assert summary["successful"] > 0, summary
+    assert summary["documents"] > 0, summary
     assert summary["restricted"] == list(RESTRICTED), summary
 
 
@@ -136,7 +145,6 @@ def test_employees_never_see_restricted_content(agent, search_tokens):
 def test_employees_still_retrieve_shared_content(agent, search_tokens):
     summary = ask(agent, COMMON_QUESTION, structured_inputs(search_tokens["EMPLOYEE"]))
 
-    assert summary["successful"] > 0, summary
     assert summary["shared"], summary
     assert summary["restricted"] == [], summary
 
@@ -150,6 +158,5 @@ def test_agent_returns_nothing_restricted_without_a_valid_token(agent, inputs):
         return
 
     assert summary["restricted"] == [], summary
-    if inputs is not None:
-        # An invalid token must reach Search and be rejected, which shows the header is forwarded.
-        assert summary["successful"] == 0, summary
+    # An invalid token must reach Search, which returns nothing for it.
+    assert summary["documents"] == 0, summary
