@@ -194,6 +194,27 @@ def test_a_content_filter_block_counts_as_a_refusal():
     assert metrics["refusal_accuracy"] == (1, 1)
 
 
+def test_judge_requests_stay_under_the_size_limit():
+    requests = []
+
+    def api(method, path, body=None):
+        if path.endswith("/runs"):
+            requests.append(body["data_source"]["source"]["content"])
+            return {"id": f"run-{len(requests)}", "status": "completed"}
+        return {"id": "eval-1", "data": []}
+
+    large = [{"id": f"a-{n}", "context": "é" * run_evals.CONTEXT_LIMIT} for n in range(130)]
+    small = [{"id": f"r-{n}", "context": "short"} for n in range(60)]
+    for rows in (large, small):
+        requests.clear()
+        run_evals.judge(api, rows, [], "judge")
+
+        assert [item["item"] for content in requests for item in content] == rows
+        assert all(0 < len(content) <= run_evals.BATCH for content in requests)
+        # The service rejects requests of about 2 MiB.
+        assert all(len(json.dumps(content)) < 2_000_000 for content in requests)
+
+
 def test_evaluations_cant_create_tickets(monkeypatch):
     sent = []
 
