@@ -61,3 +61,5 @@ resource webPublish 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 }
 
 output name string = insights.name
+// Not a secret: local authentication is disabled, so the key in it can't send anything on its own.
+output connectionString string = insights.properties.ConnectionString

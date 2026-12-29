@@ -173,6 +173,7 @@ don't remove resources.
 | `-GrantExistingStorageAccess` | `--grant-existing-storage-access` | Lets bootstrap create the IT staff container and add read roles on your storage account |
 | `-ZammadUrl` | `--zammad-url` | HTTPS address of your Zammad site; leave out to deploy without tickets |
 | `-ProdReviewer` | `--prod-reviewer` | GitHub user who approves production; defaults to you |
+| `-LogRetentionDays` | `--log-retention-days` | Days that logs and [traces](docs/tracing.md) are kept, default 30 |
 | `-GrantAdminConsent` | `--grant-admin-consent` | Grants tenant-wide consent for the app's delegated permissions, which sign-in needs: Azure AI Search and Azure Storage (`user_impersonation`), its own `access_as_user` scope, and `openid profile offline_access` |
 | `-SkipGroupAssignment` | `--skip-group-assignment` | Don't assign the groups to the apps |
 | `-Plan` | `--plan` | Azure what-if only; Entra and GitHub aren't previewed |
@@ -246,10 +247,18 @@ storage must be reachable by them:
 - **Existing storage account:** the pipeline never changes the account. Changing it yourself
   triggers such a policy, so check its network settings afterwards.
 
+## Tracing
+
+The web app sends traces to Application Insights with the conversation ID shown in the chat. They
+record steps, tool names, retrieved source IDs, duration, token usage and the agent version, never
+messages or tokens. [docs/tracing.md](docs/tracing.md) has the query that finds a conversation, who
+can read traces and how long they're kept.
+
 ## Preview dependencies
 
 | Used now | Version |
 |---|---|
+| `azure-monitor-opentelemetry-exporter` package (beta) | `1.0.0b61` |
 | `Microsoft.Insights/diagnosticSettings` API | `2021-05-01-preview` |
 | Foundry IQ knowledge base MCP endpoint | `2026-11-01-preview` |
 | `RemoteTool` project connections | ARM `2026-11-01` |

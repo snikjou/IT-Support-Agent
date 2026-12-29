@@ -18,6 +18,7 @@ from mcp.server.streamable_http_manager import StreamableHTTPASGIApp, Streamable
 from starlette.responses import Response
 from starlette.routing import Route
 
+from app import tracing
 from app.confirmations import TableConfirmations
 from app.ticket_guard import REQUIRED_UPSTREAM, TicketGuard, mcp_server
 from app.web import ChatServices, SecurityHeaders, add_web_chat, chat_from_environment
@@ -126,4 +127,5 @@ def app_from_environment() -> FastAPI:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     for noisy in ("azure", "httpx2", "msal"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    tracing.configure(os.environ)
     return create_app(os.environ, chat=chat_from_environment(os.environ))

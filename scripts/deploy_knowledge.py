@@ -10,7 +10,7 @@ import os
 import sys
 import time
 
-from azure_rest import AzureError, az, get_token, json_request, redact, request
+from azure_rest import AzureError, az, get_token, json_request, request
 
 SEARCH_API = "2026-10-01"
 KNOWLEDGE_BASE_DESCRIPTION = "IT policies and operational procedures."
@@ -160,13 +160,12 @@ class Search:
                 time.sleep(15)
             if last["status"] == "success" and not last.get("itemsFailed"):
                 return
-            errors = "; ".join(
-                redact(error.get("errorMessage", "")) for error in (last.get("errors") or [])[:3]
-            )
-            errors = errors or redact(last.get("errorMessage") or "")
+            # Indexer error messages name documents, and workflow logs may be public.
+            codes = sorted({str(e.get("statusCode")) for e in last.get("errors") or []})
             print(
                 f"Indexer {indexer} attempt {attempt}: {last['status']}, "
-                f"{last.get('itemsFailed', 0)} failed items. {errors}"
+                f"{last.get('itemsFailed', 0)} failed items, status codes {codes or 'none'}. "
+                "The indexer's execution history in the Azure portal has the details."
             )
             if attempt < attempts:
                 time.sleep(60)

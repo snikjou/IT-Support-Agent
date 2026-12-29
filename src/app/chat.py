@@ -14,9 +14,11 @@ from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
 
+from app import tracing
 from app.agent_client import AgentError
 from app.confirmations import PRIORITIES, InvalidTicketError, normalize_ticket
 from app.knowledge import MissingUserTokenError, structured_inputs
@@ -163,18 +165,28 @@ class Chat:
     def ticketing(self) -> bool:
         return bool(self._assertion_key)
 
-    async def inputs(self, session: Session) -> dict:
+    async def inputs(self, session: Session, conversation_id: str = "") -> dict:
         """The signed-in user's identity for one agent call. Refuses without their Search token."""
         try:
             inputs = structured_inputs(await session.tokens.get(SEARCH_SCOPE))
         except MissingUserTokenError as error:
             raise HTTPException(401, "Sign in again.") from error
         if self.ticketing:
-            inputs[ASSERTION_INPUT] = issue_assertion(self._assertion_key, session.upn)
+            inputs[ASSERTION_INPUT] = issue_assertion(
+                self._assertion_key, session.upn, conversation_id
+            )
         return inputs
 
     async def _respond(self, conversation: Conversation, items: list, inputs: dict) -> dict:
-        response = await self.agent.respond(conversation.id, items, inputs)
+        decisions = [i["approve"] for i in items if i["type"] == "mcp_approval_response"]
+        attributes = {
+            "conversation.id": conversation.id,
+            "approvals.approved": decisions.count(True),
+            "approvals.rejected": decisions.count(False),
+        }
+        with tracing.span("agent.respond", attributes, SpanKind.CLIENT) as current:
+            response = await self.agent.respond(conversation.id, items, inputs)
+            tracing.record_response(current, response, conversation.id, self.documents)
         conversation.card = None  # Only a completed call settles the pending approval.
         return response
 
@@ -191,12 +203,12 @@ class Chat:
         return {"output": output}
 
     async def send(self, session: Session, conversation: Conversation, text: str) -> dict:
-        inputs = await self.inputs(session)
+        inputs = await self.inputs(session, conversation.id)
         response = await self._respond(conversation, [_message(text)], inputs)
         return await self._answer(session, conversation, response, inputs)
 
     async def confirm(self, session: Session, conversation: Conversation, card: Card) -> dict:
-        inputs = await self.inputs(session)
+        inputs = await self.inputs(session, conversation.id)
         # False only means an earlier try for this card recorded it; the guard uses it once.
         await self._confirmations.confirm(session.upn, card.id, card.ticket)
         items = [_decision(card.approval_id, True)]
@@ -213,7 +225,7 @@ class Chat:
         )
 
     async def cancel(self, session: Session, conversation: Conversation, card: Card) -> dict:
-        inputs = await self.inputs(session)
+        inputs = await self.inputs(session, conversation.id)
         try:
             ids = [card.approval_id, *card.other_approval_ids]
             response = await self._reject(conversation, ids, inputs)
@@ -230,7 +242,7 @@ class Chat:
         self, session: Session, conversation: Conversation, card: Card, ticket: dict
     ) -> dict:
         """Rejects the proposal and asks for the edited ticket, which needs a new confirmation."""
-        inputs = await self.inputs(session)
+        inputs = await self.inputs(session, conversation.id)
         try:
             ids = [card.approval_id, *card.other_approval_ids]
             await self._reject(conversation, ids, inputs)
@@ -303,6 +315,12 @@ class Chat:
         return {"reply": "", "sources": [], "searched": [], "card": None, "notice": notice}
 
 
+def _turn(conversation: Conversation, action: str):
+    """The span of one request from the page, which the agent call and its steps belong to."""
+    attributes = {"conversation.id": conversation.id, "chat.action": action}
+    return tracing.span(f"chat {action}", attributes, SpanKind.SERVER)
+
+
 @asynccontextmanager
 async def _exclusive(conversation: Conversation):
     """One request at a time per conversation: a second one is refused, not queued."""
@@ -355,10 +373,11 @@ def chat_router(chat: Chat, sessions: Sessions) -> APIRouter:
     @router.post("/chat")
     async def send(message: NewMessage, session: changing):
         conversation = owned(session, message.conversationId)
-        async with _exclusive(conversation):
-            if conversation.card:
-                raise HTTPException(409, "Confirm, edit or cancel the ticket first.")
-            return await chat.send(session, conversation, message.message)
+        with _turn(conversation, "send"):
+            async with _exclusive(conversation):
+                if conversation.card:
+                    raise HTTPException(409, "Confirm, edit or cancel the ticket first.")
+                return await chat.send(session, conversation, message.message)
 
     @router.post("/cards/{card_id}/{action}")
     async def decide(
@@ -368,20 +387,21 @@ def chat_router(chat: Chat, sessions: Sessions) -> APIRouter:
         session: changing,
     ):
         conversation = owned(session, decision.conversationId)
-        async with _exclusive(conversation):
-            card = conversation.card
-            if card is None or card.id != card_id:
-                raise HTTPException(409, "This ticket card is no longer active.")
-            if action == "confirm":
-                return await chat.confirm(session, conversation, card)
-            if action == "cancel":
-                return await chat.cancel(session, conversation, card)
-            if decision.ticket is None:
-                raise HTTPException(422, "Send the edited ticket.")
-            try:
-                ticket = normalize_ticket(decision.ticket.model_dump())
-            except InvalidTicketError as error:
-                raise HTTPException(422, str(error)) from error
-            return await chat.edit(session, conversation, card, ticket)
+        with _turn(conversation, action):
+            async with _exclusive(conversation):
+                card = conversation.card
+                if card is None or card.id != card_id:
+                    raise HTTPException(409, "This ticket card is no longer active.")
+                if action == "confirm":
+                    return await chat.confirm(session, conversation, card)
+                if action == "cancel":
+                    return await chat.cancel(session, conversation, card)
+                if decision.ticket is None:
+                    raise HTTPException(422, "Send the edited ticket.")
+                try:
+                    ticket = normalize_ticket(decision.ticket.model_dump())
+                except InvalidTicketError as error:
+                    raise HTTPException(422, str(error)) from error
+                return await chat.edit(session, conversation, card, ticket)
 
     return router

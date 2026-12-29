@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from test_ticket_guard import ALICE, BOB, ENV, KEY, TICKET, FakeZammad
 
+from app import tracing
 from app.agent_client import AgentError
 from app.chat import CITE_CLOSE, CITE_OPEN, cite
 from app.confirmations import MemoryConfirmations
@@ -88,7 +89,12 @@ def _knowledge_answer():
     }
     found = {"documents": [{"url": f"{BLOB_URL}/policies/Employee handbook.md"}]}
     return [
-        {"type": "mcp_call", "server_label": "knowledge-base", "output": json.dumps(found)},
+        {
+            "type": "mcp_call",
+            "server_label": "knowledge-base",
+            "name": "knowledge_base_retrieve",
+            "output": json.dumps(found),
+        },
         _text(text, [citation]),
     ]
 
@@ -118,7 +124,13 @@ class FakeAgent:
                 output += self._propose(item["content"])
             else:
                 output += await self._decide(item, inputs)
-        return {"status": "completed", "output": output}
+        return {
+            "status": "completed",
+            "id": f"resp_{len(self.calls)}",
+            "agent_reference": {"type": "agent_reference", "name": "it-support", "version": "7"},
+            "usage": {"input_tokens": 100, "output_tokens": 20},
+            "output": output,
+        }
 
     def _propose(self, text):
         if text.startswith("I edited"):
@@ -158,7 +170,14 @@ class FakeAgent:
             result = json.dumps(await self.guard.call(user, "zammad_create_ticket", ticket))
         except GuardError as error:
             result = str(error)
-        return [{"type": "mcp_call", "server_label": "ticket-creation", "output": result}]
+        return [
+            {
+                "type": "mcp_call",
+                "server_label": "ticket-creation",
+                "name": "zammad_create_ticket",
+                "output": result,
+            }
+        ]
 
 
 def storage(request):
@@ -383,6 +402,40 @@ def test_without_zammad_there_are_no_ticket_inputs(world):
     assert client.get("/api/me").json()["ticketing"] is False
     say(client, start(client), "What's the password policy?")
     assert ASSERTION_INPUT not in world.agent.calls[0][1]
+
+
+def test_traces_follow_a_conversation_without_content_or_tokens(world, spans):
+    client = signed_in(world.app)
+    conversation = start(client)
+    say(client, conversation, "CANARY-PROMPT: what's the password policy?")
+    card = say(client, conversation, "Please open a ticket.").json()["card"]
+    decide(client, conversation, card, "confirm")
+    finished = spans.get_finished_spans()
+
+    assert {s.attributes["conversation.id"] for s in finished} == {conversation}
+    named = {s.name: s.attributes for s in finished}
+    assert {"chat send", "chat confirm", "approval_request zammad_create_ticket"} <= set(named)
+    assert named["agent.respond"]["gen_ai.agent.version"] == "7"
+    assert named["agent.respond"]["gen_ai.usage.input_tokens"] == 100
+    retrieval = named["tool knowledge_base_retrieve"]
+    assert retrieval["retrieval.source_ids"] == ("policies/Employee handbook.md",)
+    assert named["tool zammad_create_ticket"]["tool.failed"] is False
+
+    exported = "".join(s.to_json() for s in finished)
+    tokens = list(world.sign_in.tokens[ALICE].values())
+    sent = [value for _, inputs in world.agent.calls for value in inputs.values()]
+    content = ["CANARY", "14 characters", TICKET["title"], TICKET["body"], ALICE]
+    assert [secret for secret in content + tokens + sent if secret in exported] == []
+
+
+def test_a_failure_is_traced_without_its_message(spans):
+    with pytest.raises(ValueError), tracing.span("agent.respond"):
+        raise ValueError("CANARY: what the user typed")
+
+    (failed,) = spans.get_finished_spans()
+    assert failed.attributes["error.type"] == "ValueError"
+    assert not failed.status.is_ok
+    assert "CANARY" not in failed.to_json()
 
 
 @pytest.mark.parametrize(

@@ -183,6 +183,7 @@ module webApp 'modules/web-app.bicep' = if (!empty(webImage)) {
     docsBlobUrl: 'https://${docsAccountName}.blob.${environment().suffixes.storage}'
     allStaffContainer: allStaffContainer
     itStaffContainer: itStaffContainer
+    appInsightsConnectionString: monitoring.outputs.connectionString
   }
 }
 
