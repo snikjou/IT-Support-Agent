@@ -1,9 +1,9 @@
 # IT-Support-Agent
 This repository contains the code for the IT support agent, the running example in my book on Forward Deployed Engineering (Packt). The agent helps employees resolve common IT issues in a portal chat. It answers questions with a link to the source and creates a ticket only after the user confirms the details.
 
-> **Status:** in the author's subscription, deployment to test, the permission tests and the
-> evaluation have run. Production deployment, rollback and teardown haven't been run there yet.
-> The design is in [docs/PLAN.md](docs/PLAN.md).
+> **Status:** in the author's subscription, deployment to test, the permission tests, the
+> evaluation, a rollback of test and a teardown dry run have run. Production deployment and an
+> actual teardown haven't been run there yet. The design is in [docs/PLAN.md](docs/PLAN.md).
 
 ## Target architecture
 
