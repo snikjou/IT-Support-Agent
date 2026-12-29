@@ -83,6 +83,7 @@ jobs:
             DOCS_CONTAINER_ALL=${{ vars.DOCS_CONTAINER_ALL || 'policies-and-operational-procedures' }}
             DOCS_CONTAINER_IT=${{ vars.DOCS_CONTAINER_IT || 'it-staff-documents' }}
             ZAMMAD_URL=${{ vars.ZAMMAD_URL }}
+            ENTRA_CLIENT_ID=${{ vars.ENTRA_CLIENT_ID }}
         run: |
           printf '%s\n' "$SETTINGS" >> "$GITHUB_ENV"
           # Errors can name the host or storage account on their own, so mask those parts too.
@@ -103,7 +104,7 @@ jobs:
         run: |
           missing=()
           for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID RESOURCE_PREFIX USERS_GROUP_ID IT_STAFF_GROUP_ID \
-            CONTAINER_REGISTRY_NAME; do
+            CONTAINER_REGISTRY_NAME ENTRA_CLIENT_ID; do
             [[ -n ${!name} ]] || missing+=("$name")
           done
           if ((${#missing[@]})); then

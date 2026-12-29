@@ -2,9 +2,9 @@
 This repository contains the code for the IT support agent, the running example in my book on Forward Deployed Engineering (Packt). The agent helps employees resolve common IT issues in a portal chat. It answers questions with a link to the source and creates a ticket only after the user confirms the details.
 
 > **Status: under construction.** The repository has the bootstrap scripts, CI and a workflow that
-> deploys the Azure infrastructure, the knowledge base, the agent and its ticket tools to test.
-> The web chat isn't here yet, so there is nothing to chat with, and no ticket can be created. The
-> design is in [docs/PLAN.md](docs/PLAN.md).
+> deploys the Azure infrastructure, the knowledge base, the agent, its ticket tools and the web
+> chat to test. Tracing, evaluation, production deployment and rollback aren't done yet. The design
+> is in [docs/PLAN.md](docs/PLAN.md).
 
 ## Target architecture
 
@@ -90,6 +90,28 @@ Assigning groups to an app needs Microsoft Entra ID P1. Without it, use `-SkipGr
 
 Rerunning bootstrap is safe: it creates what is missing and updates what differs.
 
+### Use the chat
+
+Get the address of the test web app, and sign in with an account in the `…-users` group:
+
+```sh
+az containerapp show --name ca-<prefix>-test --resource-group rg-<prefix>-test \
+  --query properties.configuration.ingress.fqdn --output tsv
+```
+
+- Answers from documents carry numbered links. A link opens the file with your own access, so
+  you only see documents you may read.
+- Before it creates a ticket, the chat shows the title, description, priority and requester, with
+  **Confirm**, **Edit** and **Cancel**. Editing needs a new confirmation.
+- The conversation ID under the chat identifies the conversation.
+
+Sign-in uses the authorization code flow with PKCE. The server keeps your tokens, and the browser
+gets only a session cookie. For every question, the server exchanges your sign-in
+[on your behalf](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-on-behalf-of-flow)
+for an Azure AI Search token, and refuses the request if it can't. It does the same for Azure
+Storage when you open a document. Sessions live in memory, so you sign in again after a
+redeployment or after the app has scaled to zero.
+
 ### Logs are public
 
 Anyone can read the workflow logs of a public repository, and GitHub masks secrets but not
@@ -126,7 +148,7 @@ list, get and create. The guard enforces in code what instructions to a model ca
   their organization's tickets.
 - **Confirmation.** It creates a ticket only if the web app recorded that the user clicked
   **Confirm** for exactly that title, description and priority. A record works once, for 5
-  minutes. The web chat will write these records; until then, nothing can be created.
+  minutes. Only the web chat's confirmation button writes these records.
 
 Use Zammad customer accounts. Creating a ticket for an account that is also a Zammad agent hasn't
 been tested and may fail.
@@ -151,7 +173,7 @@ don't remove resources.
 | `-GrantExistingStorageAccess` | `--grant-existing-storage-access` | Lets bootstrap create the IT staff container and add read roles on your storage account |
 | `-ZammadUrl` | `--zammad-url` | HTTPS address of your Zammad site; leave out to deploy without tickets |
 | `-ProdReviewer` | `--prod-reviewer` | GitHub user who approves production; defaults to you |
-| `-GrantAdminConsent` | `--grant-admin-consent` | Grants tenant-wide consent for the app's delegated permissions |
+| `-GrantAdminConsent` | `--grant-admin-consent` | Grants tenant-wide consent for the app's delegated permissions, which sign-in needs: Azure AI Search and Azure Storage (`user_impersonation`), its own `access_as_user` scope, and `openid profile offline_access` |
 | `-SkipGroupAssignment` | `--skip-group-assignment` | Don't assign the groups to the apps |
 | `-Plan` | `--plan` | Azure what-if only; Entra and GitHub aren't previewed |
 | `-Yes` | `--yes` | Don't ask for confirmation |
@@ -188,8 +210,9 @@ create what has no Bicep resource type:
   definition changes, makes the agent's endpoint serve that version and gives the web app's
   identity the Foundry Agent Consumer role on the agent.
 
-Finally, [`scripts/smoke_test.py`](scripts/smoke_test.py) checks that the web app answers and,
-with Zammad, that the guard reaches the MCP server and refuses callers it can't identify.
+Finally, [`scripts/smoke_test.py`](scripts/smoke_test.py) checks that the web app answers, that
+the chat refuses requests without a sign-in and sends people to Entra ID to sign in and, with
+Zammad, that the guard reaches the MCP server and refuses callers it can't identify.
 
 ### Permission tests
 
@@ -244,6 +267,8 @@ confirmation are enforced in code.
 | "You need admin access" | Check which account `gh auth status` shows |
 | The Entra deployment fails right after the foundation | New identities can take a minute to replicate; run bootstrap again |
 | Group assignment fails | Your tenant lacks Entra ID P1; rerun with `-SkipGroupAssignment` |
+| Sign-in asks for admin approval (AADSTS65001 or AADSTS90094), or every question says "Sign in again" | Rerun bootstrap with `-GrantAdminConsent` |
+| Sign-in fails with AADSTS50105 | Add the user to the `…-users` or `…-it-staff` group |
 | "Resource group … already exists and doesn't belong to this repository" | Choose another `-Prefix` |
 | "Uses a custom OIDC subject template" | Bootstrap supports only GitHub's default subject claim |
 | Deploy fails with "Missing test environment variables" | Run bootstrap for this repository |

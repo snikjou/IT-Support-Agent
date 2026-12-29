@@ -1,4 +1,4 @@
-"""The web backend: health checks and the ticket guard that Agent Service calls.
+"""The web backend: the web chat, health checks and the ticket guard that Agent Service calls.
 
 Run with: uvicorn --factory app.main:app_from_environment
 """
@@ -20,6 +20,7 @@ from starlette.routing import Route
 
 from app.confirmations import TableConfirmations
 from app.ticket_guard import REQUIRED_UPSTREAM, TicketGuard, mcp_server
+from app.web import ChatServices, SecurityHeaders, add_web_chat, chat_from_environment
 from app.zammad_upstream import NO_USER, McpUpstream
 
 GUARD_PATH = "/mcp-guard"
@@ -66,10 +67,16 @@ async def _upstream_problem(upstream) -> str | None:
     return f"missing tools or parameters: {', '.join(missing)}" if missing else None
 
 
-def create_app(env: Mapping[str, str], upstream=None, confirmations=None) -> FastAPI:
-    """`upstream` and `confirmations` replace Zammad and Table Storage in tests."""
+def create_app(
+    env: Mapping[str, str],
+    upstream=None,
+    confirmations=None,
+    chat: ChatServices | None = None,
+) -> FastAPI:
+    """`upstream`, `confirmations` and `chat` replace Zammad and Azure services in tests."""
     options = {"docs_url": None, "redoc_url": None, "openapi_url": None}
     upstream_url = env.get("TICKET_UPSTREAM_URL", "")
+    key = ""
     if not upstream_url and upstream is None:
         app = FastAPI(**options)
     else:
@@ -109,11 +116,14 @@ def create_app(env: Mapping[str, str], upstream=None, confirmations=None) -> Fas
     async def health() -> dict:
         return {"status": "ok"}
 
+    if chat:
+        add_web_chat(app, chat, confirmations, key)
+    app.add_middleware(SecurityHeaders)
     return app
 
 
 def app_from_environment() -> FastAPI:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
-    for noisy in ("azure", "httpx2"):
+    for noisy in ("azure", "httpx2", "msal"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
-    return create_app(os.environ)
+    return create_app(os.environ, chat=chat_from_environment(os.environ))

@@ -1,4 +1,4 @@
-// Web app: the ticket guard that Agent Service calls (the chat comes later). External ingress, because Agent
+// Web app: the chat, and the ticket guard that Agent Service calls. External ingress, because Agent
 // Service and users reach it from outside the environment.
 param name string
 param location string
@@ -16,6 +16,20 @@ param ticketUpstreamUrl string
 
 param tableEndpoint string
 param minReplicas int
+
+@description('Address users open, which is also the sign-in redirect address.')
+param publicUrl string
+
+@description('App registration that signs users in. Empty deploys without the web chat.')
+param entraClientId string
+
+param projectEndpoint string
+
+@description('Blob endpoint of the documents account, for the source links.')
+param docsBlobUrl string
+
+param allStaffContainer string
+param itStaffContainer string
 
 @secure()
 param mcpHttpToken string
@@ -69,6 +83,13 @@ resource app 'Microsoft.App/containerApps@2026-01-01' = {
             [
               { name: 'AZURE_CLIENT_ID', value: identityClientId }
               { name: 'TABLE_ENDPOINT', value: tableEndpoint }
+              { name: 'AZURE_TENANT_ID', value: tenant().tenantId }
+              { name: 'ENTRA_CLIENT_ID', value: entraClientId }
+              { name: 'PUBLIC_URL', value: publicUrl }
+              { name: 'FOUNDRY_PROJECT_ENDPOINT', value: projectEndpoint }
+              { name: 'DOCS_BLOB_URL', value: docsBlobUrl }
+              { name: 'DOCS_CONTAINER_ALL', value: allStaffContainer }
+              { name: 'DOCS_CONTAINER_IT', value: itStaffContainer }
             ],
             ticketing
               ? [
@@ -104,7 +125,7 @@ resource app 'Microsoft.App/containerApps@2026-01-01' = {
       ]
       scale: {
         minReplicas: minReplicas
-        // One replica: later, the chat keeps sign-in sessions in memory.
+        // One replica: the chat keeps sign-in sessions in memory.
         maxReplicas: 1
       }
     }

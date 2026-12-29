@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IT support</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header>
+    <h1>IT support</h1>
+    <div id="account" hidden>
+      <span id="user"></span>
+      <button type="button" id="new">New conversation</button>
+      <button type="button" id="logout">Sign out</button>
+    </div>
+  </header>
+  <main>
+    <section id="signin" hidden>
+      <p>Sign in with your work account to ask IT questions and manage your tickets.</p>
+      <a class="button" href="/auth/login">Sign in</a>
+    </section>
+    <section id="chat" hidden>
+      <div id="log" aria-live="polite"></div>
+      <form id="form">
+        <label for="message" class="visually-hidden">Message</label>
+        <textarea id="message" rows="3" maxlength="4000" required
+          placeholder="Ask a question or report a problem"></textarea>
+        <button type="submit" id="send">Send</button>
+      </form>
+      <p class="meta">Conversation ID: <code id="conversation">none yet</code></p>
+    </section>
+    <p id="status" role="status"></p>
+  </main>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

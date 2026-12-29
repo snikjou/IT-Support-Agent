@@ -46,7 +46,7 @@ $providers = @(
     'Microsoft.Storage'
 )
 # Resource apps whose delegated permissions the web app requests.
-$resourceApps = @('18a66f5f-dbdf-4c17-9dd7-1634712a9cbe', 'e406a681-f3d4-42a8-90b6-c2b029497af1')
+$resourceApps = @('880da380-985e-4198-81b9-e05b1cc53158', 'e406a681-f3d4-42a8-90b6-c2b029497af1')
 # Variables that identify your tenant or resources. Each also becomes a secret, so workflow logs mask it.
 $maskedNames = @(
     'AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'CONTAINER_REGISTRY_NAME', 'ENTRA_CLIENT_ID',
@@ -376,7 +376,7 @@ Done. Next steps:
      Skip this if you deploy without Zammad.
   2. Add people to the groups $Prefix-$suffix-users and $Prefix-$suffix-it-staff.
 "@
-    if (-not $GrantAdminConsent) { Write-Host "  3. Have an administrator grant consent: rerun with -GrantAdminConsent, or use App registrations > API permissions." }
+    if (-not $GrantAdminConsent) { Write-Host "  3. Sign-in needs consent: have an administrator rerun this with -GrantAdminConsent." }
     if ($SkipGroupAssignment) { Write-Host '  Groups were not assigned to the apps: assign users under Enterprise applications > Users and groups.' }
 }
 finally {

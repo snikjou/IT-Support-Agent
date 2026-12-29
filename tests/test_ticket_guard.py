@@ -69,7 +69,12 @@ class FakeSession:
                     ]  # fmt: skip
                     return {"ticket": ticket, "articles": articles}
             raise UpstreamError("404")
-        ticket = {"id": 100 + len(self.zammad.created), "title": args["title"], "customer_id": me}
+        ticket = {
+            "id": 100 + len(self.zammad.created),
+            "number": str(50000 + len(self.zammad.created)),
+            "title": args["title"],
+            "customer_id": me,
+        }
         self.zammad.created.append(ticket)
         return ticket
 
