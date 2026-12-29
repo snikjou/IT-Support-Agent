@@ -1,0 +1,7 @@
+{
+  "groundedness": 0.85,
+  "citation_accuracy": 0.85,
+  "relevance": null,
+  "refusal_accuracy": null,
+  "min_score": 4
+}

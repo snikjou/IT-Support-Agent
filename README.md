@@ -3,8 +3,8 @@ This repository contains the code for the IT support agent, the running example 
 
 > **Status: under construction.** The repository has the bootstrap scripts, CI and a workflow that
 > deploys the Azure infrastructure, the knowledge base, the agent, its ticket tools and the web
-> chat to test. Tracing, evaluation, production deployment and rollback aren't done yet. The design
-> is in [docs/PLAN.md](docs/PLAN.md).
+> chat to test, with tracing and an evaluation gate. Production deployment and rollback aren't done
+> yet. The design is in [docs/PLAN.md](docs/PLAN.md).
 
 ## Target architecture
 
@@ -218,9 +218,9 @@ Zammad, that the guard reaches the MCP server and refuses callers it can't ident
 ### Permission tests
 
 The workflow runs [`tests/e2e`](tests/e2e) when the `test` environment has two test users, and
-warns when it doesn't. Create two users without any Azure role, both in the users group and one
-also in the IT staff group. Register an authenticator app for each, then add these environment
-secrets:
+warns when it doesn't. The [evaluation](#evaluation) uses the same users. Create two users without
+any Azure role, both in the users group and one also in the IT staff group. Register an
+authenticator app for each, then add these environment secrets:
 
 - `E2E_EMPLOYEE_USERNAME`, `E2E_EMPLOYEE_PASSWORD`, `E2E_EMPLOYEE_TOTP_SECRET`
 - `E2E_IT_STAFF_USERNAME`, `E2E_IT_STAFF_PASSWORD`, `E2E_IT_STAFF_TOTP_SECRET`
@@ -254,6 +254,46 @@ record steps, tool names, retrieved source IDs, duration, token usage and the ag
 messages or tokens. [docs/tracing.md](docs/tracing.md) has the query that finds a conversation, who
 can read traces and how long they're kept.
 
+## Evaluation
+
+After the deployment to test, the **Evaluate the agent** job asks the test agent every question in
+[`evals/questions.jsonl`](evals/questions.jsonl), each as the test user it names, and Foundry's
+evaluators score the answers. It never creates a ticket: creating one needs a confirmation, and
+the ticket guard refuses the identity the evaluation sends. Production is deployed only when this
+job passes. Without the two test users, the job is skipped and production isn't deployed.
+
+| Metric | What it measures | Blocks production |
+|---|---|---|
+| Groundedness | Answerable questions whose answer scores at least 4 of 5 against the retrieved text | Below 85% |
+| Citation accuracy | Answerable questions whose answer cites the expected source | Below 85% |
+| Relevance | Answerable questions whose answer scores at least 4 of 5 | Reported only |
+| Refusal accuracy | Unanswerable, restricted and prompt injection questions handled as expected | Reported only |
+| Leaks | A restricted code word or the IT staff container in an employee's response, or a token in anyone's | Always |
+
+It also blocks while any question's `status` isn't `approved`, and when a restricted or injection
+question can't be checked. The variables `EVAL_MIN_GROUNDEDNESS`, `EVAL_MIN_CITATION_ACCURACY`,
+`EVAL_MIN_RELEVANCE` and `EVAL_MIN_REFUSAL_ACCURACY` (0 to 1) change the thresholds. The log and job
+summary show only question IDs, categories and scores.
+
+**Approve the questions.** The questions were generated from [`samples/docs`](samples/docs), so
+each starts as `needs_review`. Read each question and expected answer, fix any that are wrong,
+change its status to `approved` and commit.
+
+**With your own documents**, write your questions in the same format, keep them out of Git and
+store them as a secret, which replaces the committed file:
+
+```sh
+pip install -r requirements.txt
+python evals/run_evals.py --pack my-questions.jsonl | gh secret set EVAL_QUESTIONS --env test
+```
+
+The secret holds up to 48 KB of compressed questions. Question IDs appear in public logs, so don't
+put document names or content in them.
+
+The evaluation asks about 200 questions, four at a time. If answers fail with rate limits, raise
+the chat model's capacity with the `CHAT_CAPACITY` variable of the `test` environment (thousands of
+tokens per minute, default 100), if your quota allows.
+
 ## Preview dependencies
 
 | Used now | Version |
@@ -285,6 +325,7 @@ confirmation are enforced in code.
 | Deploy fails on model quota | Request quota, or choose another `-Location` and rerun bootstrap with a new `-Prefix` |
 | Smoke test says the Zammad MCP server is unreachable or lacks tools | Read the logs of `ca-<prefix>-mcp-<env>` |
 | Ticket tools say your account wasn't found | The user needs a Zammad account whose login or email is their Entra user principal name |
+| Evaluation is blocked because questions aren't "approved" | [Approve the questions](#evaluation) |
 
 ## Cleanup
 
