@@ -29,6 +29,7 @@ FLAGS = {
     "retention": ("--log-retention-days", "-LogRetentionDays"),
     "consent": ("--grant-admin-consent", "-GrantAdminConsent"),
     "grant_storage": ("--grant-existing-storage-access", "-GrantExistingStorageAccess"),
+    "cleanup": ("--cleanup", "-Cleanup"),
     "plan": ("--plan", "-Plan"),
     "yes": ("--yes", "-Yes"),
 }
@@ -88,6 +89,9 @@ class Sandbox:
                 "subjectPrefix": "repo:Example-Org@1/it-support-agent@2",
                 "current": "00000000-0000-0000-0000-000000000008",
                 "groups": {},
+                "apps": [],
+                "adGroups": [],
+                "roleAssignments": {},
                 "providers": {"Microsoft.Storage": "Registered"},
                 "servicePrincipals": [],
                 "containers": [ALL_DOCS],
@@ -291,6 +295,69 @@ def test_rejects_invalid_input_before_calling_anything(sandbox, shell, options):
     assert sandbox.state()["calls"] == []
 
 
+def bootstrapped_then_destroyed(sandbox, shell):
+    succeed(sandbox.run(shell, storage=STORAGE_ID, grant_storage=True))
+    state = sandbox.state()
+    # The Destroy workflow deletes the environment resource groups.
+    for stage in ("test", "prod"):
+        del state["groups"][f"rg-itsupport-{stage}"]
+    state["changes"] = []
+    sandbox.save(state)
+    return state
+
+
+def test_cleanup_removes_what_bootstrap_added_outside_the_environments(sandbox, shell):
+    state = bootstrapped_then_destroyed(sandbox, shell)
+    account = STORAGE_ID.lower()
+    someone_else = f"{account}/providers/Microsoft.Authorization/roleAssignments/other"
+    elsewhere = next(
+        principal
+        for assignment, principal in state["roleAssignments"].items()
+        if assignment.lower().startswith(account)
+    )
+    outside = f"/subscriptions/{SUBSCRIPTION}/providers/Microsoft.Authorization/roleAssignments/x"
+    state["roleAssignments"].update({someone_else: "someone-else", outside: elsewhere})
+    sandbox.save(state)
+
+    succeed(sandbox.run(shell, cleanup=True, plan=True, yes=False))
+    assert sandbox.state()["changes"] == []
+
+    succeed(sandbox.run(shell, cleanup=True))
+    after = sandbox.state()
+
+    assert after["roleAssignments"] == {someone_else: "someone-else", outside: elsewhere}
+    assert after["apps"] == after["adGroups"] == []
+    assert after["groups"] == {}
+    assert after["environments"] == after["variables"] == after["secrets"] == {}
+    assert after["containers"] == state["containers"], "your documents stay"
+    assert after["current"].endswith("8"), "the CLI's default subscription must be restored"
+
+    after["changes"] = []
+    sandbox.save(after)
+    succeed(sandbox.run(shell, cleanup=True))
+    assert sandbox.state()["changes"] == []
+
+
+@pytest.mark.parametrize("problem", ["environment exists", "other repository", "never set up"])
+def test_cleanup_refuses(sandbox, shell, problem):
+    succeed(sandbox.run(shell))
+    state = sandbox.state()
+    state["changes"] = []
+    if problem != "environment exists":
+        state["groups"] = {}
+    foundation = "it-support-itsupport-foundation-eastus"
+    if problem == "other repository":
+        state["deployments"][foundation]["parameters"]["githubRepository"] = "someone/else"
+    if problem == "never set up":
+        del state["deployments"][foundation]
+    sandbox.save(state)
+
+    result = sandbox.run(shell, cleanup=True)
+
+    assert result.returncode != 0
+    assert sandbox.state()["changes"] == []
+
+
 @pytest.mark.skipif("bash" not in SHELLS or len(SHELLS) < 2, reason="needs bash and PowerShell")
 def test_both_scripts_make_the_same_changes(tmp_path):
     options = {
@@ -299,10 +366,19 @@ def test_both_scripts_make_the_same_changes(tmp_path):
         "zammad": "https://zammad.example.com",
         "retention": "90",
     }
-    changes = []
+    changes, removals = [], []
     for name in ("bash", next(s for s in SHELLS if s != "bash")):
         sandbox = Sandbox(tmp_path / name)
         succeed(sandbox.run(name, **options))
         changes.append(normalized(sandbox.state()["changes"]))
 
+        state = sandbox.state()
+        for stage in ("test", "prod"):
+            del state["groups"][f"rg-itsupport-{stage}"]
+        state["changes"] = []
+        sandbox.save(state)
+        succeed(sandbox.run(name, cleanup=True))
+        removals.append(sandbox.state()["changes"])
+
     assert changes[0] == changes[1]
+    assert removals[0] == removals[1]

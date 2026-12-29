@@ -56,9 +56,15 @@ def masked_names():
     return powershell
 
 
-def test_deploy_checks_masking_before_using_identifiers():
-    jobs = load(ROOT / ".github" / "workflows" / "deploy.yml")["jobs"]
-    for job in jobs.values():
+WORKFLOW_DIR = ROOT / ".github" / "workflows"
+
+
+@pytest.mark.parametrize("name", ["deploy.yml", "rollback.yml", "destroy.yml"])
+def test_azure_workflows_check_masking_before_using_identifiers(name):
+    jobs = load(WORKFLOW_DIR / name)["jobs"]
+    azure_jobs = [job for job in jobs.values() if "id-token" in job.get("permissions", {})]
+    assert azure_jobs
+    for job in azure_jobs:
         steps = job["steps"]
         names = [step.get("name") for step in steps]
         guard = names.index("Check that identifiers are masked")
@@ -69,3 +75,11 @@ def test_deploy_checks_masking_before_using_identifiers():
             assert job["env"][f"MASK_{name}"] == f"${{{{ secrets.{name} }}}}"
             assert f"vars.{name} == secrets.{name}" in steps[guard]["env"][name]
             assert name in steps[guard]["run"]
+
+
+def test_production_waits_for_the_evaluation_and_the_reviewer():
+    jobs = load(WORKFLOW_DIR / "deploy.yml")["jobs"]
+
+    assert jobs["production"]["environment"] == "prod"
+    assert set(jobs["production"]["needs"]) == {"test", "evaluate"}
+    assert "if" not in jobs["production"]

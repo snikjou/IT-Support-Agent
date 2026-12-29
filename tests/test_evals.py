@@ -228,6 +228,36 @@ def test_judge_requests_stay_under_the_size_limit():
         assert all(len(json.dumps(content)) < 2_000_000 for content in requests)
 
 
+def test_unscored_rows_are_judged_again_without_replacing_scores():
+    runs = []
+
+    def api(method, path, body=None):
+        if path.endswith("/runs"):
+            content = body["data_source"]["source"]["content"]
+            runs.append([item["item"]["id"] for item in content])
+            return {"id": f"run-{len(runs)}", "status": "completed"}
+        if "output_items" in path:
+            first = len(runs) == 1
+            values = {"a-1": 2 if first else 5, "a-2": None if first else 4}
+            return {
+                "data": [
+                    {
+                        "datasource_item": {"id": case_id},
+                        "results": [{"name": "groundedness", "score": values[case_id]}],
+                    }
+                    for case_id in runs[-1]
+                ]
+            }
+        return {"id": "eval-1"}
+
+    scores = run_evals.judge(
+        api, [{"id": "a-1"}, {"id": "a-2"}], [{"name": "groundedness"}], "judge"
+    )
+
+    assert runs == [["a-1", "a-2"], ["a-2"]]
+    assert scores == {"a-1": {"groundedness": 2}, "a-2": {"groundedness": 4}}
+
+
 def test_evaluations_cant_create_tickets(monkeypatch):
     sent = []
 

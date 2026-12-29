@@ -1,10 +1,9 @@
 # IT-Support-Agent
 This repository contains the code for the IT support agent, the running example in my book on Forward Deployed Engineering (Packt). The agent helps employees resolve common IT issues in a portal chat. It answers questions with a link to the source and creates a ticket only after the user confirms the details.
 
-> **Status: under construction.** The repository has the bootstrap scripts, CI and a workflow that
-> deploys the Azure infrastructure, the knowledge base, the agent, its ticket tools and the web
-> chat to test, with tracing and an evaluation gate. Production deployment and rollback aren't done
-> yet. The design is in [docs/PLAN.md](docs/PLAN.md).
+> **Status:** in the author's subscription, deployment to test, the permission tests and the
+> evaluation have run. Production deployment, rollback and teardown haven't been run there yet.
+> The design is in [docs/PLAN.md](docs/PLAN.md).
 
 ## Target architecture
 
@@ -40,6 +39,41 @@ flowchart LR
 
 Assigning groups to an app needs Microsoft Entra ID P1. Without it, use `-SkipGroupAssignment`
 (`--skip-group-assignment`) and assign users to the apps yourself.
+
+### Region and model quota
+
+The deployment is tested in East US. If it lacks capacity, try West US 3, Central US or Sweden
+Central, after checking [AI Search region
+support](https://learn.microsoft.com/en-us/azure/search/search-region-support). Test and production
+each deploy these models as Global Standard, so inference may run outside your region:
+
+| Model | Quota per environment |
+|---|---|
+| `gpt-5.4-mini`, version `2026-03-17` | 100,000 tokens per minute (`CHAT_CAPACITY`) |
+| `text-embedding-3-large`, version `1` | 30,000 tokens per minute |
+
+Check that you have room for both environments (limits are in thousands of tokens per minute):
+
+```sh
+az cognitiveservices usage list --location <region> --query "[?name.value=='OpenAI.GlobalStandard.gpt-5.4-mini' || name.value=='OpenAI.GlobalStandard.text-embedding-3-large'].{model: name.value, used: currentValue, limit: limit}" --output table
+```
+
+### Cost
+
+East US list prices with light use. An estimate, not a quote.
+
+| Item | Per month |
+|---|---|
+| AI Search Basic, test and production (about $74 each) | $148 |
+| Container Apps: web app (production always on; test scales to zero) and Zammad MCP servers | $24 |
+| Container Registry Basic | $5 |
+| Logs and storage | $1–5 |
+| Model tokens, including about 10 evaluation runs | $20–60 |
+| **Total** | **about $200–240** |
+
+A question costs about $0.01 and a full evaluation about $5. AI Search bills while it exists, so
+[destroying](#cleanup) an idle test environment saves about $74 a month. Deploying without Zammad
+saves about $12.
 
 ## Set up your fork
 
@@ -86,7 +120,8 @@ Assigning groups to an app needs Microsoft Entra ID P1. Without it, use `-SkipGr
 6. **Add people** to the `…-users` and `…-it-staff` groups that bootstrap names when it finishes.
 
 7. **Deploy.** Pushing to `main` runs the **Deploy** workflow; you can also start it from the
-   **Actions** tab. It previews the changes with what-if and then deploys the test environment.
+   **Actions** tab. It previews the changes with what-if, deploys test, evaluates it and then waits
+   for your approval to deploy production ([releases](#releases)).
 
 Rerunning bootstrap is safe: it creates what is missing and updates what differs.
 
@@ -176,8 +211,9 @@ don't remove resources.
 | `-LogRetentionDays` | `--log-retention-days` | Days that logs and [traces](docs/tracing.md) are kept, default 30 |
 | `-GrantAdminConsent` | `--grant-admin-consent` | Grants tenant-wide consent for the app's delegated permissions, which sign-in needs: Azure AI Search and Azure Storage (`user_impersonation`), its own `access_as_user` scope, and `openid profile offline_access` |
 | `-SkipGroupAssignment` | `--skip-group-assignment` | Don't assign the groups to the apps |
-| `-Plan` | `--plan` | Azure what-if only; Entra and GitHub aren't previewed |
+| `-Plan` | `--plan` | Azure what-if only; Entra and GitHub aren't previewed. With cleanup, lists what would be removed |
 | `-Yes` | `--yes` | Don't ask for confirmation |
+| `-Cleanup` | `--cleanup` | Remove what bootstrap created, after you destroy the environments ([cleanup](#cleanup)) |
 
 ### What bootstrap creates
 
@@ -191,8 +227,7 @@ don't remove resources.
   environment variables; a random `MCP_HTTP_TOKEN` secret per environment for the Zammad MCP
   server; private vulnerability reporting; the dependency graph and Dependabot alerts.
 
-The container registry is billed from the moment it exists (about $5 a month). The full solution is
-estimated at $200–240 a month, mostly Azure AI Search; see [docs/PLAN.md](docs/PLAN.md#10-estimated-monthly-cost).
+The container registry is billed from the moment it exists (see [cost](#cost)).
 
 ### What the Deploy workflow creates
 
@@ -294,6 +329,33 @@ The evaluation asks about 200 questions, four at a time. If answers fail with ra
 the chat model's capacity with the `CHAT_CAPACITY` variable of the `test` environment (thousands of
 tokens per minute, default 100), if your quota allows.
 
+## Releases
+
+A push to `main` that changes more than documentation runs **Deploy**:
+
+1. **Test:** build the web image once, what-if, deploy, smoke test and permission tests.
+2. **Evaluate:** the [evaluation](#evaluation) gate.
+3. **Production:** after approval, what-if, deploy the same commit and web image, and smoke test.
+
+To approve, open the run and choose **Review deployments**. The reviewer is the `-ProdReviewer`
+you gave bootstrap, by default you. While a run waits, newer deployments, rollbacks and teardowns
+wait behind it, and GitHub keeps only the newest of them, so approve or reject promptly. Each
+deployment's job summary lists the commit, the web image digest and the agent version.
+
+## Roll back
+
+Open **Actions** > **Roll back** > **Run workflow**. Choose the environment and enter the web image
+digest and agent version from the job summary of the deployment you want back. Agent version
+numbers differ between test and production. The prod reviewer approves every rollback, including
+test. The workflow restores the image, makes the agent's endpoint serve that version and runs the
+smoke tests. If the old image doesn't become ready, it puts the current one back and leaves the
+agent alone.
+
+**Not rolled back:** documents, the search index and knowledge base, Zammad tickets,
+conversations, infrastructure, role assignments, Entra app registrations, secrets and the Zammad
+MCP server. The next deployment replaces the image and agent version again, so also revert the
+commit that caused the problem.
+
 ## Preview dependencies
 
 | Used now | Version |
@@ -326,19 +388,47 @@ confirmation are enforced in code.
 | Smoke test says the Zammad MCP server is unreachable or lacks tools | Read the logs of `ca-<prefix>-mcp-<env>` |
 | Ticket tools say your account wasn't found | The user needs a Zammad account whose login or email is their Entra user principal name |
 | Evaluation is blocked because questions aren't "approved" | [Approve the questions](#evaluation) |
+| Production never starts | Approve the run ([releases](#releases)); a blocked evaluation stops it |
+| Deploy fails with `AuthorizationFailed` after you destroyed that environment | Run bootstrap again |
+| Deploy fails with `FlagMustBeSetForRestore` | Purge the soft-deleted Foundry account ([cleanup](#cleanup)) |
+| Bootstrap cleanup says an environment still exists | Run the Destroy workflow for it first |
 
 ## Cleanup
 
-Until the destroy workflow exists, remove by hand what bootstrap created:
+1. **Destroy each environment.** Open **Actions** > **Destroy an environment** > **Run workflow**
+   with `confirm` empty to list what would be deleted, then run it again with `destroy test` or
+   `destroy prod`. Production waits for the prod reviewer. It deletes only that environment's
+   resource group, and refuses if the group holds anything this repository didn't create.
+2. **Purge the Foundry accounts** if you plan to deploy the same names again within 48 hours:
 
-1. Delete the three `rg-<prefix>-*` resource groups, then purge the soft-deleted Foundry account
-   (`az cognitiveservices account purge`) if you plan to deploy the same names again.
-2. Delete the two app registrations and two groups in Entra ID. To run bootstrap again with the same
-   prefix, also permanently delete them from **Deleted applications** and **Deleted groups**.
-3. If you used `-GrantExistingStorageAccess`, remove those role assignments from your storage
-   account. Don't delete the account.
-4. Delete the `test` and `prod` environments on your fork.
-5. Revoke the API token in Zammad.
+   ```sh
+   az cognitiveservices account list-deleted --output table
+   az cognitiveservices account purge --location <region> --resource-group rg-<prefix>-<env> --name <name>
+   ```
+
+3. **Remove what bootstrap created**, once both environments are gone. You need the same
+   permissions as for bootstrap; pass the same prefix and repository if you set them:
+
+   ```powershell
+   ./scripts/bootstrap.ps1 -SubscriptionId <subscription-id> -Location <region> -Cleanup -Plan
+   ./scripts/bootstrap.ps1 -SubscriptionId <subscription-id> -Location <region> -Cleanup
+   ```
+
+   ```sh
+   ./scripts/bootstrap.sh --subscription <subscription-id> --location <region> --cleanup --plan
+   ./scripts/bootstrap.sh --subscription <subscription-id> --location <region> --cleanup
+   ```
+
+   It removes the role assignments that bootstrap added to your storage account, the app
+   registrations and groups, `rg-<prefix>-shared`, and the fork's `test` and `prod` environments
+   with their variables and secrets. It never deletes your storage account, containers or
+   documents.
+4. **Revoke the API token** in Zammad. Deleted app registrations keep their names for 30 days; to
+   run bootstrap again with the same prefix sooner, delete them permanently from **Deleted
+   applications** (and **Deleted groups**).
+
+To deploy a destroyed environment again, run bootstrap first: destroying it also removes the log
+workspace, the Container Apps environment and the deployment identity's roles.
 
 ## Third-party software
 

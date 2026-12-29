@@ -80,6 +80,27 @@ def az(state, args, changed):
         return "true" if option(args, "--name") in state["groups"] else "false"
     if command == "group show":
         return state["groups"][option(args, "--name")].get("repository", "")
+    if command == "group delete":
+        del state["groups"][option(args, "--name")]
+        changed(["delete group", option(args, "--name")])
+        return ""
+    if command == "role assignment list":
+        return "\n".join(f"{p}\t{i}" for i, p in state["roleAssignments"].items())
+    if command == "role assignment delete":
+        del state["roleAssignments"][option(args, "--ids")]
+        changed(["delete role assignment", option(args, "--ids")])
+        return ""
+    directory = re.fullmatch(r"ad (app|group) (show|delete)", command)
+    if directory:
+        kind, verb = directory.groups()
+        identifier = option(args, "--id" if kind == "app" else "--group")
+        objects = state["apps" if kind == "app" else "adGroups"]
+        if identifier not in objects:
+            raise Failure("Resource does not exist", 3)
+        if verb == "delete":
+            objects.remove(identifier)
+            changed([f"delete {kind}", identifier])
+        return "{}"
     if command == "storage account show":
         return "false"
     if command == "storage container-rm exists":
@@ -117,12 +138,43 @@ def az(state, args, changed):
             for scope in ("shared", "test", "prod"):
                 group = f"rg-{values['prefix']}-{scope}"
                 state["groups"][group] = {"repository": values["githubRepository"]}
+        if template.endswith("entra.bicep"):
+            outputs = state["deployments"][name]["outputs"]
+            state["apps"] = [outputs["testClientId"], outputs["prodClientId"]]
+            state["adGroups"] = [outputs["usersGroupId"], outputs["itStaffGroupId"]]
+        if template.endswith("existing-storage-access.bicep"):
+            state["roleAssignments"].update(storage_grants(args, values))
         changed(["deploy", option(args, "--resource-group"), name, template, values])
         return ""
     if command == "deployment sub show":
-        name = re.fullmatch(r"properties\.outputs\.(\w+)\.value", option(args, "--query")).group(1)
-        return state["deployments"][option(args, "--name")]["outputs"][name]
+        deployment = state["deployments"].get(option(args, "--name"))
+        if deployment is None:
+            raise Failure("DeploymentNotFound", 3)
+        query = option(args, "--query")
+        if query is None:
+            return "{}"
+        pattern = r"properties\.(outputs|parameters)\.(\w+)\.value"
+        section, name = re.fullmatch(pattern, query).groups()
+        return deployment[section][name]
     raise Failure(f"unexpected az command: {command}")
+
+
+def storage_grants(args, values):
+    """The role assignments existing-storage-access.bicep makes, as {id: principal}."""
+    account = (
+        f"/subscriptions/{option(args, '--subscription')}/resourceGroups/"
+        f"{option(args, '--resource-group')}/providers/Microsoft.Storage/storageAccounts/"
+        f"{values['storageAccountName']}"
+    )
+    all_staff, it_staff = (
+        f"{account}/blobServices/default/containers/{values[name]}"
+        for name in ("allStaffContainer", "itStaffContainer")
+    )
+    grants = [(p, account) for p in values["deployPrincipalIds"]]
+    grants += [(p, s) for p in values["searchPrincipalIds"] for s in (all_staff, it_staff)]
+    grants += [(values["usersGroupId"], all_staff)]
+    grants += [(values["itStaffGroupId"], s) for s in (all_staff, it_staff)]
+    return {f"{s}/providers/Microsoft.Authorization/roleAssignments/{p}": p for p, s in grants}
 
 
 def gh_api(state, args, changed):
@@ -165,6 +217,11 @@ def gh_api(state, args, changed):
         return ""
     if environment is None:
         raise Failure("gh: Not Found (HTTP 404)")
+    if method == "DELETE":
+        for section in ("environments", "variables", "secrets"):
+            state[section].pop(name, None)
+        changed(["delete environment", name])
+        return ""
     if method == "POST":
         branch = next(a for a in args if a.startswith("name=")).split("=", 1)[1]
         environment["branches"].append(branch)
@@ -187,6 +244,11 @@ def gh(state, args, changed):
         return {"nameWithOwner": state["repository"], "viewerPermission": "ADMIN"}[field]
     if args[0] == "api":
         return gh_api(state, args[1:], changed)
+    if args[:2] == ["variable", "get"]:
+        value = state["variables"].get(option(args, "--env"), {}).get(args[2])
+        if value is None:
+            raise Failure("variable not found")
+        return value
     if args[:2] in (["variable", "set"], ["secret", "set"]):
         kind, environment = args[0], option(args, "--env")
         env_file = option(args, "--env-file")

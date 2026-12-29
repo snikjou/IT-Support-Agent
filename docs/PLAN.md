@@ -21,6 +21,7 @@
 | The agent guardrail repeats the model's content filters and adds an indirect-attack check on tool results (Phase 5) | An agent guardrail replaces the model's. Microsoft doesn't list MCP tools as supported for that check, so it may not scan them |
 | Evaluation questions are built from the fictional documents in `samples/docs`. Questions about other documents stay out of Git, in the `EVAL_QUESTIONS` secret (Phase 7) | Nobody confirmed that the existing documents are fictional (D6) |
 | The evaluation is its own job and calls the agent's endpoint as the deploy identity, not the browser API (Phase 7) | Scoring groundedness and finding leaks need the retrieved text, which the browser API doesn't return |
+| The destroy workflow deletes one environment's resource group. `bootstrap` cleanup mode removes the rest: role assignments on existing storage, app registrations, groups, the shared group and GitHub environments (Phase 8) | The deploy identities have only Reader on existing storage and no rights on the shared group, Entra or GitHub settings |
 
 ## 1. Summary
 
@@ -203,7 +204,7 @@ The Zammad API token and the MCP server token enter Bicep only as `@secure()` pa
 - **`ci.yml`** (pull requests and `main`): lint, unit tests, Bicep build, full-history secret scan, dependency audit. Read-only permissions, no Azure sign-in, no `pull_request_target`.
 - **`deploy.yml`**: build the image once → what-if → deploy test → smoke → permission, confirmation and trace tests → evaluation → **approval** on the `prod` environment → what-if and deploy production with the same image digest and agent definition → smoke. Each run records commit, image digest and agent version.
 - **`rollback.yml`**: pick an earlier release; after approval, restore its image and agent version. **Not rolled back:** index data, knowledge sources and base, documents, conversations, tickets, infrastructure, roles and app registration.
-- **`destroy.yml`**: typed confirmation; deletes only resources tagged as created by this repo and the role assignments it added to existing storage. It never deletes that storage account. `bootstrap` cleanup mode, run by a person, removes the app registrations and deploy identities.
+- **`destroy.yml`**: typed confirmation; deletes one environment's resource group, only if every resource in it is tagged as created by this repo. `bootstrap` cleanup mode, run by a person after both environments are gone, removes the role assignments on existing storage, the app registrations, groups, shared group and GitHub environments. Neither deletes that storage account.
 - **Bootstrap** (PowerShell and Bash, safe to rerun; run by a person with Owner on the subscription and Entra rights for apps, groups and consent): resource groups, foundation, deploy identities and federated credentials, role assignments, groups, app registration, GitHub environments and variables, and optionally the test users. It never reads the Zammad API token; it generates the MCP server's token. It grants admin consent only with an explicit flag.
 - Actions are pinned to commit SHAs. Logs of a public repository are public and variables aren't masked, so jobs mask IDs and resource names, trim what-if output and publish only summary evaluation results.
 
@@ -243,7 +244,7 @@ infra/
                       zammad-mcp, environment, shared, web-app
   params/             test.bicepparam, prod.bicepparam
 scripts/              bootstrap.ps1, bootstrap.sh, deploy_knowledge.py, deploy_agent.py,
-                      load_samples.py, smoke_test.py, destroy.py
+                      load_samples.py, smoke_test.py, rollback.py, destroy.py
 src/app/              main, knowledge, ticket_guard, ticket_identity, confirmations,
                       zammad_upstream; later auth, chat, sources, telemetry
 src/web/              index.html, app.js, styles.css
