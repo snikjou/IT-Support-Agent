@@ -19,6 +19,8 @@
 | Creating a ticket needs a server-side one-time record written when the user clicks Confirm, not a nonce and argument hash inside the assertion (Phase 5) | It doesn't depend on Agent Service sending new headers when a run continues after approval, and the assertion only says who the user is |
 | The pipeline pins the agent version on the agent's endpoint, not the backend (Phase 5) | The backend calls one endpoint, and a rollback only pins the earlier version again |
 | The agent guardrail repeats the model's content filters and adds an indirect-attack check on tool results (Phase 5) | An agent guardrail replaces the model's. Microsoft doesn't list MCP tools as supported for that check, so it may not scan them |
+| Evaluation questions are built from the fictional documents in `samples/docs`. Questions about other documents stay out of Git, in the `EVAL_QUESTIONS` secret (Phase 7) | Nobody confirmed that the existing documents are fictional (D6) |
+| The evaluation is its own job and calls the agent's endpoint as the deploy identity, not the browser API (Phase 7) | Scoring groundedness and finding leaks need the retrieved text, which the browser API doesn't return |
 
 ## 1. Summary
 
@@ -207,9 +209,9 @@ The Zammad API token and the MCP server token enter Bicep only as `@secure()` pa
 
 ## 8. Evaluation and tests
 
-`evals/questions.jsonl` holds 200 questions built from the real documents: about 130 answerable, 25 unanswerable, 25 restricted and 20 prompt injection, each with expected answer, expected source, category and review status.
+`evals/questions.jsonl` holds 200 questions built from the sample documents: 130 answerable, 25 unanswerable, 25 restricted and 20 prompt injection, each with expected answer, category, review status, and for answerable ones the expected source.
 
-The runner signs in to the test app as each test user and uses the same API as the browser. It never confirms a ticket, and the guard refuses creation for test users.
+The runner signs in as each test user and passes their AI Search token to the agent's endpoint, as the web app does. It never creates a ticket: creation needs approval, and the guard refuses the ticket identity the runner sends.
 
 | Metric | Meaning | Blocks production |
 |---|---|---|

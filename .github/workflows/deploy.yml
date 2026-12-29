@@ -30,7 +30,9 @@ jobs:
       run:
         # Adds pipefail, so a failure inside a pipeline fails the step.
         shell: bash
-    env:
+    outputs:
+      has_test_users: ${{ env.HAS_TEST_USERS }}
+    env: &identifier_masks
       # Bootstrap stores each identifier as a variable and as a secret. Referencing the secrets makes the runner
       # mask those values in the public logs.
       MASK_AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
@@ -49,7 +51,8 @@ jobs:
           persist-credentials: false
 
       # The runner prints every step's env and inputs, so no step before this one may use an identifier variable.
-      - name: Check that identifiers are masked
+      - &check_masking
+        name: Check that identifiers are masked
         env:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID == '' || vars.AZURE_CLIENT_ID == secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID == '' || vars.AZURE_TENANT_ID == secrets.AZURE_TENANT_ID }}
@@ -73,7 +76,8 @@ jobs:
           fi
 
       # Read by infra/params/test.bicepparam.
-      - name: Load settings
+      - &load_settings
+        name: Load settings
         env:
           SETTINGS: |
             RESOURCE_PREFIX=${{ vars.RESOURCE_PREFIX }}
@@ -84,6 +88,7 @@ jobs:
             DOCS_CONTAINER_IT=${{ vars.DOCS_CONTAINER_IT || 'it-staff-documents' }}
             ZAMMAD_URL=${{ vars.ZAMMAD_URL }}
             ENTRA_CLIENT_ID=${{ vars.ENTRA_CLIENT_ID }}
+            CHAT_CAPACITY=${{ vars.CHAT_CAPACITY || '100' }}
         run: |
           printf '%s\n' "$SETTINGS" >> "$GITHUB_ENV"
           # Errors can name the host or storage account on their own, so mask those parts too.
@@ -120,7 +125,8 @@ jobs:
             exit 1
           fi
 
-      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+      - &azure_login
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -222,7 +228,9 @@ jobs:
 
       - name: Warn that permission tests are skipped
         if: env.HAS_TEST_USERS != 'true'
-        run: echo "::warning::Permission tests skipped, because no E2E test users are configured. See the README."
+        run: |
+          echo "::warning::No E2E test users are configured, so the permission tests and the evaluation are" \
+            "skipped, and production can't be deployed. See the README."
 
       - name: Permission tests
         if: env.HAS_TEST_USERS == 'true'
@@ -239,3 +247,69 @@ jobs:
           pip install --quiet -r requirements-dev.txt -r requirements-e2e.txt
           playwright install --with-deps chromium > /dev/null
           E2E_OUTPUTS="$RUNNER_TEMP/outputs.json" pytest -q --tb=short tests/e2e
+
+  # Production needs this job, so a blocked gate (or no test users) stops promotion.
+  evaluate:
+    name: Evaluate the agent
+    needs: test
+    if: needs.test.outputs.has_test_users == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: test
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env: *identifier_masks
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - *check_masking
+      - *load_settings
+      - *azure_login
+
+      # Read from the deployment again, because job outputs can't carry masked values.
+      - name: Get the test deployment's outputs
+        run: |
+          group="rg-$RESOURCE_PREFIX-test"
+          name=$(az deployment group list --resource-group "$group" --only-show-errors --output tsv --query \
+            "sort_by([?starts_with(name, 'deploy-$GITHUB_RUN_ID-') && properties.provisioningState == 'Succeeded'], &properties.timestamp)[-1].name")
+          if [[ -z $name ]]; then
+            echo "::error::This run has no successful test deployment."
+            exit 1
+          fi
+          az deployment group show --resource-group "$group" --name "$name" --query properties.outputs \
+            --only-show-errors --output json > "$RUNNER_TEMP/outputs.json"
+          url=$(jq -r .webAppUrl.value "$RUNNER_TEMP/outputs.json")
+          [[ -z $url ]] || echo "::add-mask::${url#https://}"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the test tools
+        run: |
+          pip install --quiet -r requirements.txt -r requirements-e2e.txt
+          playwright install --with-deps chromium > /dev/null
+
+      # Prints only question IDs, categories and scores, because the logs are public.
+      - name: Evaluate
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          E2E_EMPLOYEE_USERNAME: ${{ secrets.E2E_EMPLOYEE_USERNAME }}
+          E2E_EMPLOYEE_PASSWORD: ${{ secrets.E2E_EMPLOYEE_PASSWORD }}
+          E2E_EMPLOYEE_TOTP_SECRET: ${{ secrets.E2E_EMPLOYEE_TOTP_SECRET }}
+          E2E_IT_STAFF_USERNAME: ${{ secrets.E2E_IT_STAFF_USERNAME }}
+          E2E_IT_STAFF_PASSWORD: ${{ secrets.E2E_IT_STAFF_PASSWORD }}
+          E2E_IT_STAFF_TOTP_SECRET: ${{ secrets.E2E_IT_STAFF_TOTP_SECRET }}
+          EVAL_QUESTIONS: ${{ secrets.EVAL_QUESTIONS }}
+          EVAL_MIN_GROUNDEDNESS: ${{ vars.EVAL_MIN_GROUNDEDNESS }}
+          EVAL_MIN_CITATION_ACCURACY: ${{ vars.EVAL_MIN_CITATION_ACCURACY }}
+          EVAL_MIN_RELEVANCE: ${{ vars.EVAL_MIN_RELEVANCE }}
+          EVAL_MIN_REFUSAL_ACCURACY: ${{ vars.EVAL_MIN_REFUSAL_ACCURACY }}
+        run: python evals/run_evals.py --outputs "$RUNNER_TEMP/outputs.json"

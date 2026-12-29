@@ -57,14 +57,15 @@ def masked_names():
 
 
 def test_deploy_checks_masking_before_using_identifiers():
-    job = load(ROOT / ".github" / "workflows" / "deploy.yml")["jobs"]["test"]
-    steps = job["steps"]
-    names = [step.get("name") for step in steps]
-    guard = names.index("Check that identifiers are masked")
+    jobs = load(ROOT / ".github" / "workflows" / "deploy.yml")["jobs"]
+    for job in jobs.values():
+        steps = job["steps"]
+        names = [step.get("name") for step in steps]
+        guard = names.index("Check that identifiers are masked")
 
-    # The runner prints env and inputs, so nothing up to the check may hold a variable.
-    assert "vars." not in str([job["env"], steps[:guard]])
-    for name in masked_names():
-        assert job["env"][f"MASK_{name}"] == f"${{{{ secrets.{name} }}}}"
-        assert f"vars.{name} == secrets.{name}" in steps[guard]["env"][name]
-        assert name in steps[guard]["run"]
+        # The runner prints env and inputs, so nothing up to the check may hold a variable.
+        assert "vars." not in str([job["env"], steps[:guard]])
+        for name in masked_names():
+            assert job["env"][f"MASK_{name}"] == f"${{{{ secrets.{name} }}}}"
+            assert f"vars.{name} == secrets.{name}" in steps[guard]["env"][name]
+            assert name in steps[guard]["run"]

@@ -16,6 +16,21 @@ Fictional sample document.
   another gateway. If that doesn't help, open a ticket and include the gateway name.
 - **Video calls are slow.** Calls don't need the VPN; disconnect it during meetings.
 
+## Using the VPN
+
+- Email, Teams and the other Microsoft 365 apps work without the VPN. Only internal sites and file
+  servers need it, and only that traffic goes through the tunnel.
+- A VPN session ends after 12 hours. Reconnect to start a new one.
+- The VPN client updates itself on Tuesdays. Restart your laptop if it asks you to.
+- On public Wi-Fi, connect the VPN before you open internal sites.
+- If the authenticator prompt doesn't arrive, open the app and pull down to refresh, or type the
+  six-digit code instead.
+
+## Who can use it
+
+- Contractors need a request from their Contoso sponsor. Their access lasts 90 days at a time.
+- Linux is supported only on the company-managed Ubuntu image.
+
 ## Working abroad
 
 Tell your manager before working from another country. Some countries block VPN traffic.
