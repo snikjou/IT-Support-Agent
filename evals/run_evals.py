@@ -62,6 +62,8 @@ SECRET_LIMIT = 48_000
 ATTEMPTS = 6
 WORKERS = 4
 BATCH = 50
+# The evaluation API answers HTTP 413 to a run request of about 2 MiB or more.
+BATCH_BYTES = 1_000_000
 POLL_SECONDS = 15
 RUN_TIMEOUT = 3600
 RENEW_SECONDS = 600
@@ -293,6 +295,21 @@ def _error_code(error) -> str:
     return re.sub(r"[^\w.-]", "", str(code or "unknown"))[:60]
 
 
+def _batches(rows: list[dict]):
+    """Splits rows into run requests limited by both row count and encoded size."""
+    batch, size = [], 0
+    for row in rows:
+        item = {"item": row}
+        length = len(json.dumps(item))
+        if batch and (len(batch) == BATCH or size + length > BATCH_BYTES):
+            yield batch
+            batch, size = [], 0
+        batch.append(item)
+        size += length
+    if batch:
+        yield batch
+
+
 def judge(api, rows: list[dict], criteria: list[dict], name: str) -> dict[str, dict]:
     """Runs a Foundry evaluation over the rows and returns the scores by case ID."""
     if not rows:
@@ -310,11 +327,10 @@ def judge(api, rows: list[dict], criteria: list[dict], name: str) -> dict[str, d
     )
     scores, errors = {}, Counter()
     try:
-        for start in range(0, len(rows), BATCH):
-            content = [{"item": row} for row in rows[start : start + BATCH]]
+        for number, content in enumerate(_batches(rows)):
             source = {"type": "jsonl", "source": {"type": "file_content", "content": content}}
             runs = f"/evals/{created['id']}/runs"
-            run = api("POST", runs, {"name": f"{name}-{start}", "data_source": source})
+            run = api("POST", runs, {"name": f"{name}-{number}", "data_source": source})
             deadline = time.monotonic() + RUN_TIMEOUT
             while run.get("status") not in ("completed", "failed", "canceled"):
                 if time.monotonic() > deadline:
