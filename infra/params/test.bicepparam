@@ -11,5 +11,6 @@ param itStaffContainer = readEnvironmentVariable('DOCS_CONTAINER_IT', 'it-staff-
 param zammadUrl = readEnvironmentVariable('ZAMMAD_URL', '')
 param zammadApiToken = readEnvironmentVariable('ZAMMAD_API_TOKEN', '')
 param mcpHttpToken = readEnvironmentVariable('MCP_HTTP_TOKEN', '')
+param webImage = readEnvironmentVariable('WEB_IMAGE', '')
 // The evaluation runs against test, so it needs room for the agent and the judge model.
 param chatCapacity = 100

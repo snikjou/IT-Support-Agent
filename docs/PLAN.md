@@ -16,6 +16,9 @@
 | Sample-document mode stops with an error where such a policy applies (Phase 3) | Users open source links with their own token, which the perimeter doesn't admit |
 | Bootstrap also stores identifiers as environment secrets, and the workflow checks this before using them (Phase 3) | GitHub masks secrets, not variables, in public logs |
 | This repository hosts the Zammad MCP server, replacing D2's separate instance | Forks need only a Zammad site and an API token, and the server isn't reachable from the internet |
+| Creating a ticket needs a server-side one-time record written when the user clicks Confirm, not a nonce and argument hash inside the assertion (Phase 5) | It doesn't depend on Agent Service sending new headers when a run continues after approval, and the assertion only says who the user is |
+| The pipeline pins the agent version on the agent's endpoint, not the backend (Phase 5) | The backend calls one endpoint, and a rollback only pins the earlier version again |
+| The agent guardrail repeats the model's content filters and adds an indirect-attack check on tool results (Phase 5) | An agent guardrail replaces the model's. Microsoft doesn't list MCP tools as supported for that check, so it may not scan them |
 
 ## 1. Summary
 
@@ -37,7 +40,7 @@ The requested repository already exists (public, containing only `README.md`), s
 | ID | Question | Recommendation | Alternative |
 |---|---|---|---|
 | D1 | How to isolate tickets and enforce confirmation | Guard MCP server (§4.2) | Backend function tools: simpler and also safe, but drops the project connection, `allowed_tools` and `require_approval` requirements |
-| D2 | Which Zammad MCP server to use | A dedicated instance in forwarded-user mode with the user profile (§4.2) | I add an optional module that hosts it on Container Apps |
+| D2 | Which Zammad MCP server to use | Changed in Phase 5: this repository hosts it on Container Apps, internal only, in forwarded-user mode with the user profile (§4.2) | A dedicated instance that you run |
 | D3 | How CI signs in as users | Two low-privilege test users; passwords and TOTP seeds as `test` environment secrets. MFA stays on | You run the permission tests and evaluation by hand (weaker gate) |
 | D4 | Tracing | Don't connect Application Insights to the Foundry project | Connect it and restrict the content table (preview). Content is still stored, which breaks "off by default" |
 | D5 | Restricted content for testing | Add one IT-staff container with a fictional restricted document | You tell me which existing documents are restricted, and they move to that container |
@@ -74,7 +77,7 @@ flowchart LR
 | Component | Choice |
 |---|---|
 | Web app | Python 3.12 (FastAPI) and plain HTML/JavaScript with no front-end build; one container, one replica |
-| Agent | Prompt agent in a Foundry project; the backend pins the agent version |
+| Agent | Prompt agent in a Foundry project; the pipeline pins the version that its endpoint serves |
 | Models | `gpt-5.4-mini` (agent and knowledge base), `text-embedding-3-large`; Global Standard, which may process data outside the region |
 | Knowledge | Knowledge base `policies-and-operational-procedures`, blob knowledge sources, AI Search Basic |
 | Guardrails | Content filter with Prompt Shields (direct and indirect attacks) on the model deployment, plus an agent guardrail (preview) |
@@ -100,10 +103,10 @@ flowchart LR
 
 - Exposes only `zammad_list_tickets`, `zammad_get_ticket` and `zammad_create_ticket`, with narrowed arguments (no `customer`, `group` or `tags`), and calls the real server.
 - The Foundry project connection stores `Authorization: Bearer <MCP_HTTP_TOKEN>` and targets the guard. Bootstrap generates that token; it isn't a Zammad credential. The guard forwards it. Only the MCP server holds the Zammad API token.
-- Every tool call needs a short-lived assertion (user, audience, expiry) signed by the backend and passed as a structured input templated into a header. The guard sets `X-MCP-User` from it and ignores client values.
+- Every tool call needs an assertion (user, audience, 15-minute expiry) signed by the backend and passed as a structured input templated into a header. The guard sets `X-MCP-User` from it and ignores client values.
 - Lookups return only tickets whose customer is that user, without internal notes. Zammad alone also shows shared-organization tickets, and group tickets to agents, so the guard checks the customer itself; tests cover both cases.
-- Creation also needs a single-use nonce and a hash of the exact arguments, issued only after **Confirm**.
-- The agent's `allowed_tools` lists exactly these three. `require_approval` is `always` for create and `never` for list and get.
+- Creation also needs a one-time confirmation record for that user and exactly those arguments. Only the backend writes it, when the user clicks **Confirm**. The guard consumes it atomically, and it expires after 5 minutes.
+- The agent's `allowed_tools` lists exactly these three. `require_approval` is `always` for create and `never` for list and get, so the agent has one MCP entry for each.
 
 ```mermaid
 sequenceDiagram
@@ -113,23 +116,24 @@ sequenceDiagram
   participant G as Guard
   participant Z as Zammad MCP
   U->>B: Please open a ticket
-  B->>A: request (assertion without create right)
+  B->>A: request (assertion naming the user)
   A-->>B: approval request (title, description, priority)
   B-->>U: card with requester: Confirm / Edit / Cancel
   U->>B: Confirm
-  B->>A: approve + assertion (nonce, argument hash)
+  B->>B: record the confirmation (user, argument hash)
+  B->>A: approve + assertion
   A->>G: zammad_create_ticket
-  G->>G: verify and consume nonce
+  G->>G: verify the assertion, consume the record
   G->>Z: create as this user
 ```
 
 - Cancel rejects the call. Edit rejects it, proposes the edited values and needs a new confirmation.
-- A double click creates one ticket, because the nonce is consumed atomically. If Zammad's reply is lost, the chat says the outcome is unknown and doesn't retry.
+- A double click creates one ticket, because the record is consumed atomically. If Zammad's reply is lost, the chat says the outcome is unknown and doesn't retry.
 - The Entra user principal name (not the editable `email` claim) must match the Zammad login.
 - Caveat: Learn advises against passing secrets or tokens as structured inputs. The assertion is neither an Entra nor a Zammad credential, expires in minutes, is bound to one user and is useless without the connection token. Phase 5 checks where it gets recorded.
 - Also rejected: approval on lookups (it doesn't limit what they return), and agent identity "on behalf of user" options that are still in preview.
 
-**The server** ([borgels/mcp-server-zammad](https://github.com/borgels/mcp-server-zammad) v0.8.0, pinned by digest) runs as a Container App with internal ingress, so only apps in the same environment can reach it. It runs with `ZAMMAD_TRUST_FORWARDED_USER=true` and `ZAMMAD_PROFILE=user`, never with `ZAMMAD_ALLOW_TOKEN_USER`. It holds a Zammad API token with only `admin.user`, needed to act for users; treat it as an administrator password and preferably create it on a dedicated account. Each user needs a Zammad account. The pipeline compares the server's `tools/list` with the expected names and schemas.
+**The server** ([borgels/mcp-server-zammad](https://github.com/borgels/mcp-server-zammad) v0.8.0, pinned by digest) runs as a Container App with internal ingress, so only apps in the same environment can reach it. It runs with `ZAMMAD_TRUST_FORWARDED_USER=true` and `ZAMMAD_PROFILE=user`, never with `ZAMMAD_ALLOW_TOKEN_USER`. It holds a Zammad API token with only `admin.user`, needed to act for users; treat it as an administrator password and preferably create it on a dedicated account. Give it an expiry date. To rotate it, set `ZAMMAD_API_TOKEN` in both environments and run Deploy, which restarts the server. Each user needs a Zammad account. The guard's health check compares the server's `tools/list` with the tools and parameters it uses, and the deployment's smoke test fails when they differ.
 
 **Without Zammad** (`ZAMMAD_URL` empty): no MCP server, connection, ticket tools or guard route. The agent says ticketing isn't available.
 
@@ -183,12 +187,12 @@ The Zammad API token and the MCP server token enter Bicep only as `@secure()` pa
 | Project connections (ARM) | `2026-11-01` |
 | Network security perimeter (ARM) | `2026-05-01` |
 | Bicep CLI | `0.50.24` |
-| Agents REST API | `v1`; exact `azure-ai-projects` 2.x release pinned in Phase 5 |
+| Agents REST API | `v1`, called directly (no `azure-ai-projects` SDK) |
 | `gpt-5.4-mini` | `2026-03-17` (retires 2027-09-21) |
 | `text-embedding-3-large` | version 1 |
 | Zammad MCP server | v0.8.0, image pinned by digest |
 
-**Preview dependencies:** knowledge base MCP endpoint, `RemoteTool` project connection and agent guardrails (including tool call and response checks). The status of templated MCP headers will be confirmed in Phase 5. The README will list them all.
+**Preview dependencies:** knowledge base MCP endpoint, `RemoteTool` project connection and agent guardrail tool call and response checks. Templated MCP headers are documented without a preview label. The README lists them all.
 
 **Region:** East US; fallbacks West US 3, Central US and Sweden Central. Model quota has headroom in the subscription checked.
 
@@ -234,13 +238,15 @@ Without test users the gate fails closed. Forks that use their own documents rep
 infra/
   foundation.bicep, main.bicep
   modules/            foundry, search, app-storage, documents, monitoring, connections,
-                      zammad-mcp, environment, shared (the web app module comes in Phase 6)
+                      zammad-mcp, environment, shared, web-app
   params/             test.bicepparam, prod.bicepparam
 scripts/              bootstrap.ps1, bootstrap.sh, deploy_knowledge.py, deploy_agent.py,
                       load_samples.py, smoke_test.py, destroy.py
-src/app/              auth, chat, confirmations, sources, zammad_guard, telemetry
+src/app/              main, knowledge, ticket_guard, ticket_identity, confirmations,
+                      zammad_upstream; later auth, chat, sources, telemetry
 src/web/              index.html, app.js, styles.css
-tests/                unit/, integration/ (fake Zammad), e2e/
+Dockerfile
+tests/                unit tests (fake Zammad), e2e/
 evals/                questions.jsonl, run_evals.py, thresholds.json
 samples/docs/         fictional documents
 docs/                 PLAN.md, tracing.md, operations.md
@@ -270,7 +276,7 @@ A question costs about $0.01 and a full evaluation about $5. AI Search bills whi
 | The guard is security-critical custom code | Three tools only, negative tests, security review in Phase 5 |
 | User-token forwarding through Agent Service is unproven | Phase 4 test first; stop if it fails |
 | The Zammad API token can act as any user | Only the internal MCP server holds it; give it an expiry date, rotate it by setting the secret and deploying, use a dedicated account and revoke it at cleanup |
-| Anyone with Foundry User can read the MCP server token | It's useless outside the Container Apps environment; keep that role small |
+| Anyone with Foundry User can read the connection token | The MCP server is internal only, and the public guard route also needs an assertion signed by the web app; keep that role small |
 | Entitled users can call the agent outside the web app | Document permissions, guardrails and the guard still apply; those calls aren't in our traces |
 | Test passwords and TOTP seeds stored in GitHub | Dedicated low-privilege users, environment limited to `main`, rotation; the tenant must allow TOTP |
 | Identifiers leaking into public logs | Masking, trimmed output, no content in artifacts |
@@ -293,7 +299,7 @@ A question costs about $0.01 and a full evaluation about $5. AI Search bills whi
 | `ZAMMAD_API_TOKEN` | With `ZAMMAD_URL`: set it yourself as an environment secret. Don't paste it into chat |
 | `MCP_HTTP_TOKEN` | Generated by bootstrap |
 | Production approver | GitHub account allowed to approve `prod` |
-| Test users and Zammad accounts | Needed for Phases 4 and 5 |
+| Test users and Zammad accounts | Test users for Phase 4; Zammad accounts for real tickets in Phase 6 |
 
 ## 13. Phases and exit checks
 

@@ -99,9 +99,11 @@ jobs:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           HAS_ZAMMAD_API_TOKEN: ${{ secrets.ZAMMAD_API_TOKEN != '' }}
           HAS_MCP_HTTP_TOKEN: ${{ secrets.MCP_HTTP_TOKEN != '' }}
+          CONTAINER_REGISTRY_NAME: ${{ vars.CONTAINER_REGISTRY_NAME }}
         run: |
           missing=()
-          for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID RESOURCE_PREFIX USERS_GROUP_ID IT_STAFF_GROUP_ID; do
+          for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID RESOURCE_PREFIX USERS_GROUP_ID IT_STAFF_GROUP_ID \
+            CONTAINER_REGISTRY_NAME; do
             [[ -n ${!name} ]] || missing+=("$name")
           done
           if ((${#missing[@]})); then
@@ -130,6 +132,19 @@ jobs:
           az bicep install --version v0.50.24
           az bicep version
 
+      # Read by infra/params/test.bicepparam. Production will deploy the same digest.
+      - name: Build and push the web image
+        env:
+          REGISTRY: ${{ vars.CONTAINER_REGISTRY_NAME }}
+        run: |
+          group="rg-$RESOURCE_PREFIX-shared"
+          server=$(az acr show --resource-group "$group" --name "$REGISTRY" --query loginServer --output tsv \
+            --only-show-errors)
+          az acr login --resource-group "$group" --name "$REGISTRY" --only-show-errors > /dev/null
+          docker build --quiet --tag "$server/web:$GITHUB_SHA" . > /dev/null
+          docker push --quiet "$server/web:$GITHUB_SHA" > /dev/null
+          echo "WEB_IMAGE=$(docker inspect --format '{{index .RepoDigests 0}}' "$server/web:$GITHUB_SHA")" >> "$GITHUB_ENV"
+
       # Logs are public, so only change types and resource types are printed, never property values.
       - name: What-if
         env:
@@ -157,16 +172,20 @@ jobs:
           az deployment group create --resource-group "rg-$RESOURCE_PREFIX-test" \
             --name "deploy-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --parameters infra/params/test.bicepparam \
             --query properties.outputs --only-show-errors --output json > "$RUNNER_TEMP/outputs.json"
+          url=$(jq -r .webAppUrl.value "$RUNNER_TEMP/outputs.json")
+          [[ -z $url ]] || echo "::add-mask::${url#https://}"
 
-      # A running revision keeps its old secret values, so restart it to apply a rotated token.
-      - name: Restart the Zammad MCP server
+      # A running revision keeps its old secret values, so restart it to apply a new token or key.
+      - name: Restart the apps
         run: |
-          app=$(jq -r .zammadMcpName.value "$RUNNER_TEMP/outputs.json")
-          [[ -n $app ]] || exit 0
-          revision=$(az containerapp show --resource-group "rg-$RESOURCE_PREFIX-test" --name "$app" \
-            --query properties.latestRevisionName --output tsv --only-show-errors)
-          az containerapp revision restart --resource-group "rg-$RESOURCE_PREFIX-test" --name "$app" \
-            --revision "$revision" --output none --only-show-errors
+          for output in zammadMcpName webAppName; do
+            app=$(jq -r ".$output.value" "$RUNNER_TEMP/outputs.json")
+            [[ -n $app ]] || continue
+            revision=$(az containerapp show --resource-group "rg-$RESOURCE_PREFIX-test" --name "$app" \
+              --query properties.latestRevisionName --output tsv --only-show-errors)
+            az containerapp revision restart --resource-group "rg-$RESOURCE_PREFIX-test" --name "$app" \
+              --revision "$revision" --output none --only-show-errors
+          done
 
       - name: Check sample document storage
         if: vars.DOCS_STORAGE_ACCOUNT_ID == ''
@@ -185,14 +204,24 @@ jobs:
       - name: Set up the knowledge base
         run: python3 scripts/deploy_knowledge.py --outputs "$RUNNER_TEMP/outputs.json"
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # Agents have no Bicep resource type either.
+      - name: Deploy the agent
+        run: |
+          pip install --quiet -r requirements.txt
+          python scripts/deploy_agent.py --outputs "$RUNNER_TEMP/outputs.json"
+
+      - name: Smoke test
+        env:
+          MCP_HTTP_TOKEN: ${{ secrets.MCP_HTTP_TOKEN }}
+        run: python scripts/smoke_test.py --outputs "$RUNNER_TEMP/outputs.json"
+
       - name: Warn that permission tests are skipped
         if: env.HAS_TEST_USERS != 'true'
         run: echo "::warning::Permission tests skipped, because no E2E test users are configured. See the README."
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: env.HAS_TEST_USERS == 'true'
-        with:
-          python-version: "3.12"
 
       - name: Permission tests
         if: env.HAS_TEST_USERS == 'true'

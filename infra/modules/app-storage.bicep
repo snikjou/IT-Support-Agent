@@ -69,3 +69,4 @@ resource webTables 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 }
 
 output id string = account.id
+output tableEndpoint string = account.properties.primaryEndpoints.table
