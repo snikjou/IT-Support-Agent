@@ -81,6 +81,21 @@ resource contentFilter 'Microsoft.CognitiveServices/accounts/raiPolicies@2026-11
   dependsOn: [project]
 }
 
+// The agent's guardrail replaces the model's, so it repeats those filters and adds a check for injected
+// instructions in tool results (preview). Learn doesn't list MCP tools as supported for that check.
+resource agentGuardrail 'Microsoft.CognitiveServices/accounts/raiPolicies@2026-11-01' = {
+  parent: account
+  name: 'it-support-agent'
+  properties: {
+    basePolicyName: 'Microsoft.DefaultV2'
+    mode: 'Blocking'
+    contentFilters: concat(harmFilters, completionHarmFilters, shieldFilters, [
+      { name: 'Indirect Attack', blocking: true, enabled: true, source: 'PostToolCall' }
+    ])
+  }
+  dependsOn: [contentFilter]
+}
+
 resource chat 'Microsoft.CognitiveServices/accounts/deployments@2026-11-01' = {
   parent: account
   name: chatModel.name
@@ -93,6 +108,7 @@ resource chat 'Microsoft.CognitiveServices/accounts/deployments@2026-11-01' = {
     raiPolicyName: contentFilter.name
     versionUpgradeOption: 'NoAutoUpgrade'
   }
+  dependsOn: [agentGuardrail]
 }
 
 resource embedding 'Microsoft.CognitiveServices/accounts/deployments@2026-11-01' = {
@@ -124,6 +140,8 @@ resource searchModelAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' 
 
 output accountName string = account.name
 output projectName string = project.name
+output projectId string = project.id
+output agentGuardrailId string = agentGuardrail.id
 output projectPrincipalId string = project.identity.principalId
 output projectEndpoint string = 'https://${name}.services.ai.azure.com/api/projects/${project.name}'
 output openAiEndpoint string = 'https://${name}.openai.azure.com'

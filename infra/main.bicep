@@ -37,6 +37,13 @@ param zammadApiToken string = ''
 @description('Token of the hosted Zammad MCP server. Bootstrap generates it.')
 param mcpHttpToken string = ''
 
+@description('Web app image, pinned by digest. Empty deploys without the web app, for example in a local what-if.')
+param webImage string = ''
+
+@secure()
+@description('Signs the assertions that tell the ticket guard who the user is. A new key per deployment is fine.')
+param ticketAssertionKey string = '${newGuid()}${newGuid()}'
+
 @description('Chat model capacity in thousands of tokens per minute.')
 param chatCapacity int = 100
 
@@ -50,6 +57,7 @@ var knowledgeBaseName = 'policies-and-operational-procedures'
 var createDocumentStorage = empty(docsStorageAccountId)
 var ticketing = !empty(zammadUrl) && !empty(zammadApiToken) && !empty(mcpHttpToken)
 var zammadMcpName = 'ca-${prefix}-mcp-${env}'
+var webAppName = 'ca-${prefix}-${env}'
 
 resource webIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' existing = {
   scope: sharedGroup
@@ -131,7 +139,7 @@ module connections 'modules/connections.bicep' = {
     projectName: foundry.outputs.projectName
     knowledgeBaseEndpoint: '${search.outputs.endpoint}/knowledgebases/${knowledgeBaseName}/mcp?api-version=2026-11-01-preview'
     enableTickets: ticketing
-    ticketGuardUrl: 'https://ca-${prefix}-${env}.${containerEnvironment.properties.defaultDomain}/mcp-guard'
+    ticketGuardUrl: 'https://${webAppName}.${containerEnvironment.properties.defaultDomain}/mcp-guard'
     mcpHttpToken: mcpHttpToken
   }
 }
@@ -149,7 +157,29 @@ module zammadMcp 'modules/zammad-mcp.bicep' = if (ticketing) {
   }
 }
 
+module webApp 'modules/web-app.bicep' = if (!empty(webImage)) {
+  name: 'web-app'
+  params: {
+    name: webAppName
+    location: location
+    tags: tags
+    environmentId: containerEnvironment.id
+    image: webImage
+    identityId: webIdentity.id
+    identityClientId: webIdentity.properties.clientId
+    ticketUpstreamUrl: ticketing ? 'https://${zammadMcp!.outputs.fqdn}/mcp' : ''
+    tableEndpoint: appStorage.outputs.tableEndpoint
+    minReplicas: env == 'prod' ? 1 : 0
+    mcpHttpToken: mcpHttpToken
+    ticketAssertionKey: ticketAssertionKey
+  }
+}
+
 output projectEndpoint string = foundry.outputs.projectEndpoint
+output projectId string = foundry.outputs.projectId
+output agentGuardrailId string = foundry.outputs.agentGuardrailId
+output webPrincipalId string = webIdentity.properties.principalId
+output webAppUrl string = empty(webImage) ? '' : 'https://${webApp!.outputs.fqdn}'
 output openAiEndpoint string = foundry.outputs.openAiEndpoint
 output chatDeploymentName string = foundry.outputs.chatDeploymentName
 output embeddingDeploymentName string = foundry.outputs.embeddingDeploymentName
@@ -163,3 +193,4 @@ output documentStorageAccountId string = createDocumentStorage ? documents!.outp
 output sampleStorageNetworkAccess string = createDocumentStorage ? documents!.outputs.publicNetworkAccess : ''
 output appInsightsName string = monitoring.outputs.name
 output zammadMcpName string = ticketing ? zammadMcpName : ''
+output webAppName string = empty(webImage) ? '' : webAppName

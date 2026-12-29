@@ -41,6 +41,14 @@ jobs:
           "$RUNNER_TEMP/actionlint"
       - name: ShellCheck
         run: shellcheck scripts/*.sh
+      - name: Web app image
+        run: |
+          docker build --quiet --tag web .
+          docker run --detach --name web --publish 8000:8000 web > /dev/null
+          curl -sSf --retry 10 --retry-all-errors --retry-delay 2 http://localhost:8000/healthz || {
+            docker logs web
+            exit 1
+          }
       - name: PSScriptAnalyzer
         shell: pwsh
         run: |

@@ -2,8 +2,9 @@
 This repository contains the code for the IT support agent, the running example in my book on Forward Deployed Engineering (Packt). The agent helps employees resolve common IT issues in a portal chat. It answers questions with a link to the source and creates a ticket only after the user confirms the details.
 
 > **Status: under construction.** The repository has the bootstrap scripts, CI and a workflow that
-> deploys the Azure infrastructure and the knowledge base to test. The application and the agent
-> aren't here yet, so there is nothing to chat with. The design is in [docs/PLAN.md](docs/PLAN.md).
+> deploys the Azure infrastructure, the knowledge base, the agent and its ticket tools to test.
+> The web chat isn't here yet, so there is nothing to chat with, and no ticket can be created. The
+> design is in [docs/PLAN.md](docs/PLAN.md).
 
 ## Target architecture
 
@@ -110,12 +111,28 @@ Container App that only other apps in its environment can reach. You need:
 
 Treat this token like an administrator password, and don't rely on its permission list to limit
 what it can reach. The server refuses calls that don't name a user, and only the ticket guard is
-meant to call it. The guard is part of the web app, which isn't built yet, so nothing calls the
-server today. To limit the damage if the token leaks, create it on a dedicated Zammad account
+meant to call it. To limit the damage if the token leaks, create it on a dedicated Zammad account
 whose role grants only `admin.user`.
 
+#### The ticket guard
+
+The agent never calls the MCP server. It calls a guard in the web app, which offers three tools:
+list, get and create. The guard enforces in code what instructions to a model can't:
+
+- **Who is asking.** Every call needs a proof of the signed-in user that the web app signed. It
+  expires after 15 minutes.
+- **Own tickets only.** It returns only tickets whose customer is that user, without internal
+  notes. Zammad's own permissions would also show agents their groups' tickets, and customers
+  their organization's tickets.
+- **Confirmation.** It creates a ticket only if the web app recorded that the user clicked
+  **Confirm** for exactly that title, description and priority. A record works once, for 5
+  minutes. The web chat will write these records; until then, nothing can be created.
+
+Use Zammad customer accounts. Creating a ticket for an account that is also a Zammad agent hasn't
+been tested and may fail.
+
 **Without Zammad,** leave `-ZammadUrl` out and don't set `ZAMMAD_API_TOKEN`. The deployment then
-creates no MCP server or ticket connection. A URL without a token stops the deployment, so tickets
+creates no MCP server or ticket connection, and the agent has no ticket tools. A URL without a token stops the deployment, so tickets
 are never disabled by accident. To turn tickets off later, delete the `ZAMMAD_URL` variable, then
 delete the `ca-<prefix>-mcp-<env>` app and the `zammad-tickets` connection, because deployments
 don't remove resources.
@@ -156,13 +173,23 @@ estimated at $200–240 a month, mostly Azure AI Search; see [docs/PLAN.md](docs
 
 ### What the Deploy workflow creates
 
-In the test resource group: a Foundry account and project with a content filter and two model
-deployments, Azure AI Search (Basic, keys disabled), a storage account for pending ticket
-confirmations, Application Insights, the project connections and, with Zammad, the MCP server.
-Then [`scripts/deploy_knowledge.py`](scripts/deploy_knowledge.py) creates one blob knowledge
-source per audience and the knowledge base. These have no Bicep resource type. The script stops,
-and removes the knowledge base, if a search index doesn't filter results by user. It reindexes
-daily; run it with `--rebuild` after deleting documents.
+The workflow builds the web app image and pushes it to your container registry. In the test
+resource group it creates: a Foundry account and project with two model deployments, a content
+filter and an agent guardrail, Azure AI Search (Basic, keys disabled), a storage account for
+pending ticket confirmations, Application Insights, the project connections, the web app
+(Container Apps, scaled to zero when idle) and, with Zammad, the MCP server. Then two scripts
+create what has no Bicep resource type:
+
+- [`scripts/deploy_knowledge.py`](scripts/deploy_knowledge.py) creates one blob knowledge source
+  per audience and the knowledge base. It stops, and removes the knowledge base, if a search index
+  doesn't filter results by user. It reindexes daily; run it with `--rebuild` after deleting
+  documents.
+- [`scripts/deploy_agent.py`](scripts/deploy_agent.py) creates a new agent version only when the
+  definition changes, makes the agent's endpoint serve that version and gives the web app's
+  identity the Foundry Agent Consumer role on the agent.
+
+Finally, [`scripts/smoke_test.py`](scripts/smoke_test.py) checks that the web app answers and,
+with Zammad, that the guard reaches the MCP server and refuses callers it can't identify.
 
 ### Permission tests
 
@@ -203,9 +230,11 @@ storage must be reachable by them:
 | `Microsoft.Insights/diagnosticSettings` API | `2021-05-01-preview` |
 | Foundry IQ knowledge base MCP endpoint | `2026-11-01-preview` |
 | `RemoteTool` project connections | ARM `2026-11-01` |
+| Agent guardrail check on tool results (indirect attacks) | ARM `2026-11-01` |
 
-The finished solution will also depend on preview features of Foundry agents; they are listed in
-[docs/PLAN.md](docs/PLAN.md#6-infrastructure).
+Microsoft doesn't list MCP tools as supported for the guardrail's tool result check, so it may not
+scan document or ticket text for injected instructions. That is why ticket ownership and
+confirmation are enforced in code.
 
 ## Troubleshooting
 
@@ -220,6 +249,8 @@ The finished solution will also depend on preview features of Foundry agents; th
 | Deploy fails with "Missing test environment variables" | Run bootstrap for this repository |
 | Deploy fails with "Logs would show these variables" or "MCP_HTTP_TOKEN secret is missing" | Rerun bootstrap |
 | Deploy fails on model quota | Request quota, or choose another `-Location` and rerun bootstrap with a new `-Prefix` |
+| Smoke test says the Zammad MCP server is unreachable or lacks tools | Read the logs of `ca-<prefix>-mcp-<env>` |
+| Ticket tools say your account wasn't found | The user needs a Zammad account whose login or email is their Entra user principal name |
 
 ## Cleanup
 

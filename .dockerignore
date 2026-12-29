@@ -1,0 +1,7 @@
+# Only the app and its dependency list go into the image.
+*
+!requirements.txt
+!src
+!src/app
+!src/app/**
+**/__pycache__
