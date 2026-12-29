@@ -283,6 +283,21 @@ def test_answers_link_to_the_documents_they_cite(world):
     assert verify_assertion(KEY, inputs[ASSERTION_INPUT]) == ALICE
 
 
+def test_an_answer_without_citations_links_the_documents_searched(world, monkeypatch):
+    search, _ = _knowledge_answer()
+
+    async def respond(conversation_id, items, inputs):
+        return {"status": "completed", "id": "resp_1", "output": [search, _text("14 characters.")]}
+
+    monkeypatch.setattr(world.agent, "respond", respond)
+    client = signed_in(world.app)
+    reply = say(client, start(client), "What's the password policy?").json()
+
+    assert reply["sources"] == []
+    [link] = reply["searched"]
+    assert client.get(link["url"]).text == "# Handbook"
+
+
 def test_only_retrieved_documents_become_links():
     annotation = {"type": "url_citation", "url": f"{BLOB_URL}/it-docs/secret.md"}
     sources = []
