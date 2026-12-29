@@ -316,7 +316,10 @@ def _batches(rows: list[dict]):
 
 
 def judge(api, rows: list[dict], criteria: list[dict], name: str) -> dict[str, dict]:
-    """Runs a Foundry evaluation over the rows and returns the scores by case ID."""
+    """Runs a Foundry evaluation over the rows and returns the scores by case ID.
+
+    Rows left without a score are judged once more, because evaluator failures can be transient.
+    """
     if not rows:
         return {}
     fields = {key: {"type": "string"} for key in rows[0]}
@@ -331,11 +334,13 @@ def judge(api, rows: list[dict], criteria: list[dict], name: str) -> dict[str, d
         },
     )
     scores, errors = {}, Counter()
-    try:
-        for number, content in enumerate(_batches(rows)):
+    runs = f"/evals/{created['id']}/runs"
+
+    def score(selected: list[dict], label_suffix: str) -> None:
+        for number, content in enumerate(_batches(selected)):
             source = {"type": "jsonl", "source": {"type": "file_content", "content": content}}
-            runs = f"/evals/{created['id']}/runs"
-            run = api("POST", runs, {"name": f"{name}-{number}", "data_source": source})
+            body = {"name": f"{name}{label_suffix}-{number}", "data_source": source}
+            run = api("POST", runs, body)
             deadline = time.monotonic() + RUN_TIMEOUT
             while run.get("status") not in ("completed", "failed", "canceled"):
                 if time.monotonic() > deadline:
@@ -354,7 +359,18 @@ def judge(api, rows: list[dict], criteria: list[dict], name: str) -> dict[str, d
                     if error:
                         errors[_error_code(error)] += 1
                     elif metric and isinstance(value, int | float):
-                        scores.setdefault(case_id, {})[metric] = value
+                        # A retry never replaces an earlier score.
+                        scores.setdefault(case_id, {}).setdefault(metric, value)
+                    elif metric:
+                        errors[f"unscored {_error_code({'code': result.get('status')})}"] += 1
+
+    try:
+        score(rows, "")
+        expected = {criterion["name"] for criterion in criteria}
+        unscored = [row for row in rows if expected - scores.get(row["id"], {}).keys()]
+        if unscored:
+            print(f"Judging {len(unscored)} unscored answers again.", flush=True)
+            score(unscored, "-retry")
     finally:
         api("DELETE", f"/evals/{created['id']}")
     if errors:

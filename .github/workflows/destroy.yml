@@ -1,0 +1,85 @@
+name: Destroy an environment
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to delete
+        type: choice
+        options: [test, prod]
+        default: test
+      confirm:
+        description: Type "destroy test" or "destroy prod" to delete. Leave empty to only list what would be deleted.
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  destroy:
+    name: Destroy ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Referencing the identifier secrets makes the runner mask those values in the public logs.
+      MASK_AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      MASK_AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      MASK_AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      MASK_CONTAINER_REGISTRY_NAME: ${{ secrets.CONTAINER_REGISTRY_NAME }}
+      MASK_ENTRA_CLIENT_ID: ${{ secrets.ENTRA_CLIENT_ID }}
+      MASK_USERS_GROUP_ID: ${{ secrets.USERS_GROUP_ID }}
+      MASK_IT_STAFF_GROUP_ID: ${{ secrets.IT_STAFF_GROUP_ID }}
+      MASK_DOCS_STORAGE_ACCOUNT_ID: ${{ secrets.DOCS_STORAGE_ACCOUNT_ID }}
+      MASK_ZAMMAD_URL: ${{ secrets.ZAMMAD_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The runner prints every step's env and inputs, so no step before this one may use an identifier variable.
+      - name: Check that identifiers are masked
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID == '' || vars.AZURE_CLIENT_ID == secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID == '' || vars.AZURE_TENANT_ID == secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID == '' || vars.AZURE_SUBSCRIPTION_ID == secrets.AZURE_SUBSCRIPTION_ID }}
+          CONTAINER_REGISTRY_NAME: ${{ vars.CONTAINER_REGISTRY_NAME == '' || vars.CONTAINER_REGISTRY_NAME == secrets.CONTAINER_REGISTRY_NAME }}
+          ENTRA_CLIENT_ID: ${{ vars.ENTRA_CLIENT_ID == '' || vars.ENTRA_CLIENT_ID == secrets.ENTRA_CLIENT_ID }}
+          USERS_GROUP_ID: ${{ vars.USERS_GROUP_ID == '' || vars.USERS_GROUP_ID == secrets.USERS_GROUP_ID }}
+          IT_STAFF_GROUP_ID: ${{ vars.IT_STAFF_GROUP_ID == '' || vars.IT_STAFF_GROUP_ID == secrets.IT_STAFF_GROUP_ID }}
+          DOCS_STORAGE_ACCOUNT_ID: ${{ vars.DOCS_STORAGE_ACCOUNT_ID == '' || vars.DOCS_STORAGE_ACCOUNT_ID == secrets.DOCS_STORAGE_ACCOUNT_ID }}
+          ZAMMAD_URL: ${{ vars.ZAMMAD_URL == '' || vars.ZAMMAD_URL == secrets.ZAMMAD_URL }}
+        run: |
+          unmasked=()
+          for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID CONTAINER_REGISTRY_NAME ENTRA_CLIENT_ID \
+            USERS_GROUP_ID IT_STAFF_GROUP_ID DOCS_STORAGE_ACCOUNT_ID ZAMMAD_URL; do
+            [[ ${!name} == true ]] || unmasked+=("$name")
+          done
+          if ((${#unmasked[@]})); then
+            echo "::error::Logs would show these variables, because no secret with the same value exists:" \
+              "${unmasked[*]}. Rerun scripts/bootstrap."
+            exit 1
+          fi
+
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Delete the environment's resource group
+        env:
+          STAGE: ${{ inputs.environment }}
+          CONFIRM: ${{ inputs.confirm }}
+          RESOURCE_PREFIX: ${{ vars.RESOURCE_PREFIX }}
+          DOCS_STORAGE_ACCOUNT_ID: ${{ vars.DOCS_STORAGE_ACCOUNT_ID }}
+        run: python3 scripts/destroy.py --stage "$STAGE" --confirm "$CONFIRM"

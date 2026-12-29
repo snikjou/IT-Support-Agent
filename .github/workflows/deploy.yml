@@ -32,6 +32,7 @@ jobs:
         shell: bash
     outputs:
       has_test_users: ${{ env.HAS_TEST_USERS }}
+      web_digest: ${{ steps.image.outputs.digest }}
     env: &identifier_masks
       # Bootstrap stores each identifier as a variable and as a secret. Referencing the secrets makes the runner
       # mask those values in the public logs.
@@ -75,11 +76,12 @@ jobs:
             exit 1
           fi
 
-      # Read by infra/params/test.bicepparam.
+      # Read by infra/params/<stage>.bicepparam.
       - &load_settings
         name: Load settings
         env:
           SETTINGS: |
+            STAGE=${{ github.job == 'production' && 'prod' || 'test' }}
             RESOURCE_PREFIX=${{ vars.RESOURCE_PREFIX }}
             USERS_GROUP_ID=${{ vars.USERS_GROUP_ID }}
             IT_STAFF_GROUP_ID=${{ vars.IT_STAFF_GROUP_ID }}
@@ -98,7 +100,8 @@ jobs:
             [[ -z $value ]] || echo "::add-mask::$value"
           done
 
-      - name: Check settings
+      - &check_settings
+        name: Check settings
         env:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
@@ -113,7 +116,7 @@ jobs:
             [[ -n ${!name} ]] || missing+=("$name")
           done
           if ((${#missing[@]})); then
-            echo "::error::Missing test environment variables: ${missing[*]}. Run scripts/bootstrap first."
+            echo "::error::Missing $STAGE environment variables: ${missing[*]}. Run scripts/bootstrap first."
             exit 1
           fi
           if [[ -n $ZAMMAD_URL && $HAS_ZAMMAD_API_TOKEN != true ]]; then
@@ -132,15 +135,17 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Install Bicep
+      - &install_bicep
+        name: Install Bicep
         run: |
           # Without this, az uses the runner's preinstalled Bicep instead of the pinned one.
           az config set bicep.use_binary_from_path=false --only-show-errors
           az bicep install --version v0.50.24
           az bicep version
 
-      # Read by infra/params/test.bicepparam. Production will deploy the same digest.
+      # Read by infra/params/test.bicepparam. Production deploys the same digest.
       - name: Build and push the web image
+        id: image
         env:
           REGISTRY: ${{ vars.CONTAINER_REGISTRY_NAME }}
         run: |
@@ -150,16 +155,20 @@ jobs:
           az acr login --resource-group "$group" --name "$REGISTRY" --only-show-errors > /dev/null
           docker build --quiet --tag "$server/web:$GITHUB_SHA" . > /dev/null
           docker push --quiet "$server/web:$GITHUB_SHA" > /dev/null
-          echo "WEB_IMAGE=$(docker inspect --format '{{index .RepoDigests 0}}' "$server/web:$GITHUB_SHA")" >> "$GITHUB_ENV"
+          image=$(docker inspect --format '{{index .RepoDigests 0}}' "$server/web:$GITHUB_SHA")
+          echo "WEB_IMAGE=$image" >> "$GITHUB_ENV"
+          echo "digest=${image#*@}" >> "$GITHUB_OUTPUT"
 
       # Logs are public, so only change types and resource types are printed, never property values.
-      - name: What-if
+      - &what_if
+        name: What-if
         env:
           ZAMMAD_API_TOKEN: ${{ secrets.ZAMMAD_API_TOKEN }}
           MCP_HTTP_TOKEN: ${{ secrets.MCP_HTTP_TOKEN }}
         run: |
-          az deployment group what-if --resource-group "rg-$RESOURCE_PREFIX-test" \
-            --parameters infra/params/test.bicepparam --no-pretty-print --only-show-errors > "$RUNNER_TEMP/whatif.json"
+          az deployment group what-if --resource-group "rg-$RESOURCE_PREFIX-$STAGE" \
+            --parameters "infra/params/$STAGE.bicepparam" --no-pretty-print --only-show-errors \
+            > "$RUNNER_TEMP/whatif.json"
           # Unresolved IDs are expressions such as [extensionResourceId(scope, type, name)].
           # What-if lists resources that have a condition, such as the Zammad MCP server, under potentialChanges.
           jq -r '(.changes[], (.potentialChanges[]? | .changeType |= "Potential" + .))
@@ -171,30 +180,44 @@ jobs:
             | "\(.changeType) \($type)"' \
             "$RUNNER_TEMP/whatif.json" | sort | uniq -c
 
-      - name: Deploy
+      - &deploy
+        name: Deploy
         env:
           ZAMMAD_API_TOKEN: ${{ secrets.ZAMMAD_API_TOKEN }}
           MCP_HTTP_TOKEN: ${{ secrets.MCP_HTTP_TOKEN }}
         run: |
-          az deployment group create --resource-group "rg-$RESOURCE_PREFIX-test" \
-            --name "deploy-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --parameters infra/params/test.bicepparam \
+          az deployment group create --resource-group "rg-$RESOURCE_PREFIX-$STAGE" \
+            --name "deploy-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --parameters "infra/params/$STAGE.bicepparam" \
             --query properties.outputs --only-show-errors --output json > "$RUNNER_TEMP/outputs.json"
           url=$(jq -r .webAppUrl.value "$RUNNER_TEMP/outputs.json")
           [[ -z $url ]] || echo "::add-mask::${url#https://}"
 
-      # A running revision keeps its old secret values, so restart it to apply a new token or key.
-      - name: Restart the apps
+      # A running revision keeps its old secret values, so restart it to apply a new token or key. Then wait, so the
+      # smoke tests and the evaluation reach the new revision rather than the previous one.
+      - &restart
+        name: Restart the apps
         run: |
           for output in zammadMcpName webAppName; do
             app=$(jq -r ".$output.value" "$RUNNER_TEMP/outputs.json")
             [[ -n $app ]] || continue
-            revision=$(az containerapp show --resource-group "rg-$RESOURCE_PREFIX-test" --name "$app" \
-              --query properties.latestRevisionName --output tsv --only-show-errors)
-            az containerapp revision restart --resource-group "rg-$RESOURCE_PREFIX-test" --name "$app" \
+            show=(az containerapp show --resource-group "rg-$RESOURCE_PREFIX-$STAGE" --name "$app" --only-show-errors)
+            revision=$("${show[@]}" --query properties.latestRevisionName --output tsv)
+            az containerapp revision restart --resource-group "rg-$RESOURCE_PREFIX-$STAGE" --name "$app" \
               --revision "$revision" --output none --only-show-errors
+            for attempt in {1..40}; do
+              ready=$("${show[@]}" --query "properties.latestReadyRevisionName == properties.latestRevisionName" \
+                --output json)
+              [[ $ready == true ]] && break
+              if ((attempt == 40)); then
+                echo "::error::The new revision of ${output%Name} never became ready."
+                exit 1
+              fi
+              sleep 15
+            done
           done
 
-      - name: Check sample document storage
+      - &check_samples
+        name: Check sample document storage
         if: vars.DOCS_STORAGE_ACCOUNT_ID == ''
         run: |
           if [[ $(jq -r .sampleStorageNetworkAccess.value "$RUNNER_TEMP/outputs.json") != Enabled ]]; then
@@ -203,28 +226,45 @@ jobs:
             exit 1
           fi
 
-      - name: Load sample documents
+      - &load_samples
+        name: Load sample documents
         if: vars.DOCS_STORAGE_ACCOUNT_ID == ''
         run: python3 scripts/load_samples.py --outputs "$RUNNER_TEMP/outputs.json"
 
       # Knowledge sources and the knowledge base have no Bicep resource type.
-      - name: Set up the knowledge base
+      - &knowledge
+        name: Set up the knowledge base
         run: python3 scripts/deploy_knowledge.py --outputs "$RUNNER_TEMP/outputs.json"
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - &setup_python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       # Agents have no Bicep resource type either.
-      - name: Deploy the agent
+      - &agent
+        name: Deploy the agent
         run: |
           pip install --quiet -r requirements.txt
-          python scripts/deploy_agent.py --outputs "$RUNNER_TEMP/outputs.json"
+          python scripts/deploy_agent.py --outputs "$RUNNER_TEMP/outputs.json" | tee "$RUNNER_TEMP/agent.txt"
 
-      - name: Smoke test
+      - &smoke_test
+        name: Smoke test
         env:
           MCP_HTTP_TOKEN: ${{ secrets.MCP_HTTP_TOKEN }}
         run: python scripts/smoke_test.py --outputs "$RUNNER_TEMP/outputs.json"
+
+      # Rollback takes these values.
+      - &record
+        name: Record what was deployed
+        run: |
+          version=$(sed -nE 's/.* version ([0-9]+) serves.*/\1/p' "$RUNNER_TEMP/agent.txt")
+          {
+            echo "## Deployed to $STAGE"
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Web image digest: \`${WEB_IMAGE#*@}\`"
+            echo "- Agent version: \`$version\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Warn that permission tests are skipped
         if: env.HAS_TEST_USERS != 'true'
@@ -313,3 +353,46 @@ jobs:
           EVAL_MIN_RELEVANCE: ${{ vars.EVAL_MIN_RELEVANCE }}
           EVAL_MIN_REFUSAL_ACCURACY: ${{ vars.EVAL_MIN_REFUSAL_ACCURACY }}
         run: python evals/run_evals.py --outputs "$RUNNER_TEMP/outputs.json"
+
+  # Waits for the prod environment's reviewer. The same commit and web image as test, which evaluate passed.
+  production:
+    name: Deploy to production
+    needs: [test, evaluate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: prod
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env: *identifier_masks
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - *check_masking
+      - *load_settings
+      - *check_settings
+      - *azure_login
+      - *install_bicep
+
+      # Job outputs can't carry masked values, so only the digest comes from test.
+      - name: Use the web image from the test deployment
+        env:
+          REGISTRY: ${{ vars.CONTAINER_REGISTRY_NAME }}
+          DIGEST: ${{ needs.test.outputs.web_digest }}
+        run: echo "WEB_IMAGE=${REGISTRY,,}.azurecr.io/web@$DIGEST" >> "$GITHUB_ENV"
+
+      - *what_if
+      - *deploy
+      - *restart
+      - *check_samples
+      - *load_samples
+      - *knowledge
+      - *setup_python
+      - *agent
+      - *smoke_test
+      - *record

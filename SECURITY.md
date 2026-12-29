@@ -15,7 +15,8 @@ guaranteed response time.
 
 ## If you deploy it
 
-- The Zammad MCP token can act as any Zammad user. Store it only as a GitHub environment secret,
+- The Zammad API token can act as any Zammad user. Store it only as a GitHub environment secret,
   and rotate it if it may have been exposed.
 - Keep key-based access disabled and don't add people to roles beyond the ones the templates assign.
-- Anyone with a Foundry role that can read project connections can read the Zammad token.
+- Anyone with a Foundry role that can read project connections can read the ticket guard's token.
+  The guard also requires a proof of the signed-in user, so the token alone opens no tickets.

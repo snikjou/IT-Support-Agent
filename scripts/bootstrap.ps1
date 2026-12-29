@@ -13,6 +13,9 @@ Requires Azure CLI and GitHub CLI, both signed in. See README.md for the permiss
 
 .EXAMPLE
 ./scripts/bootstrap.ps1 -SubscriptionId <id> -Location eastus -GrantAdminConsent
+
+.EXAMPLE
+./scripts/bootstrap.ps1 -SubscriptionId <id> -Location eastus -Cleanup -Plan
 #>
 [CmdletBinding()]
 param(
@@ -35,6 +38,8 @@ param(
     # Allows creating the IT-staff container and adding role assignments on your existing storage account
     [switch] $GrantExistingStorageAccess,
     [switch] $SkipGroupAssignment,
+    # Removes what this script created outside the environment resource groups, after the Destroy workflow
+    [switch] $Cleanup,
     [switch] $Plan,
     [switch] $Yes
 )
@@ -107,6 +112,92 @@ function Get-Output([string] $Deployment, [string] $Name) {
     return Invoke-Az deployment sub show --subscription $SubscriptionId --name $Deployment --query "properties.outputs.$Name.value" --output tsv
 }
 
+# The resource groups with this prefix that exist. Stops if another repository owns one.
+function Get-OwnGroup {
+    foreach ($name in "rg-$Prefix-shared", "rg-$Prefix-test", "rg-$Prefix-prod") {
+        if ((Invoke-Az group exists --subscription $SubscriptionId --name $name) -eq 'true') {
+            $owner = Invoke-Az group show --subscription $SubscriptionId --name $name --query tags.repository --output tsv
+            if ($owner -ne $Repository) { throw "Resource group $name already exists and doesn't belong to this repository. Choose another -Prefix." }
+            $name
+        }
+    }
+}
+
+function Test-Deployment([string] $Name) {
+    return Test-Cli 'az' @('deployment', 'sub', 'show', '--subscription', $SubscriptionId, '--name', $Name)
+}
+
+# Removes what this script created. The environment resource groups are deleted by the Destroy workflow.
+function Invoke-Cleanup {
+    $foundation = "it-support-$Prefix-foundation-$Location"
+    $entra = "it-support-$Prefix-entra-$Location"
+    if (-not (Test-Deployment $foundation)) { throw "No bootstrap with prefix $Prefix in $Location was found. Check -Prefix and -Location." }
+    $owner = Invoke-Az deployment sub show --subscription $SubscriptionId --name $foundation --query properties.parameters.githubRepository.value --output tsv
+    if ($owner -ne $Repository) { throw "The bootstrap with prefix $Prefix belongs to another repository. Nothing was changed." }
+    $existing = @(Get-OwnGroup)
+    if ($existing -contains "rg-$Prefix-test" -or $existing -contains "rg-$Prefix-prod") {
+        throw 'Run the Destroy workflow for test and prod first. Nothing was changed.'
+    }
+
+    $storage = $DocsStorageAccountId
+    if (-not $storage -and (Test-Cli 'gh' @('variable', 'get', 'DOCS_STORAGE_ACCOUNT_ID', '--env', 'test', '--repo', $Repository))) {
+        $storage = Invoke-Gh variable get DOCS_STORAGE_ACCOUNT_ID --env test --repo $Repository
+    }
+    $apps = @(); $groups = @()
+    if (Test-Deployment $entra) {
+        $apps = @('testClientId', 'prodClientId' | ForEach-Object { Get-Output $entra $_ } | Where-Object { $_ })
+        $groups = @('usersGroupId', 'itStaffGroupId' | ForEach-Object { Get-Output $entra $_ } | Where-Object { $_ })
+    }
+    if ($apps.Count -lt 2 -or $groups.Count -lt 2) {
+        Write-Warning "Some Entra object IDs couldn't be read. Look for app registrations and groups named with '$Prefix-' and delete them by hand."
+    }
+    $principals = @(foreach ($stage in $stages) {
+            Get-Output $foundation "${stage}SearchPrincipalId"
+            Get-Output $foundation "${stage}DeployPrincipalId"
+        }) + $groups
+
+    $assignments = @()
+    if ($storage) {
+        $docsSubscription = $storage.Split('/')[2]
+        $lines = (Invoke-Az role assignment list --all --subscription $docsSubscription --query '[].[principalId, id]' --output tsv) -split "`r?`n"
+        $assignments = @(foreach ($line in $lines) {
+                $principal, $id = $line -split "`t", 2
+                if ($id -and $principals -contains $principal -and $id.StartsWith("$storage/", [StringComparison]::OrdinalIgnoreCase)) { $id }
+            })
+    }
+    $apps = @($apps | Where-Object { Test-Cli 'az' @('ad', 'app', 'show', '--id', $_) })
+    $groups = @($groups | Where-Object { Test-Cli 'az' @('ad', 'group', 'show', '--group', $_) })
+    $environments = @($stages | Where-Object { Test-Cli 'gh' @('api', "repos/$Repository/environments/$_") })
+    $shared = @($existing | Where-Object { $_ -eq "rg-$Prefix-shared" })
+
+    Write-Host @"
+
+Removes what bootstrap created for $Repository with prefix ${Prefix}:
+  Storage: $($assignments.Count) role assignments on your storage account (the account and its documents stay)
+  Entra:   $($apps.Count) app registrations and $($groups.Count) groups
+  Azure:   $($shared.Count) shared resource group, with the identities and container images
+  GitHub:  $($environments.Count) environments, with their variables and secrets
+
+"@
+    if ($Plan) { Write-Host 'Plan only: nothing was changed.'; return }
+    if (-not $Yes) {
+        if ((Read-Host "Type $Prefix to delete these") -cne $Prefix) { Write-Host 'Cancelled.'; return }
+    }
+
+    foreach ($id in $assignments) { Invoke-Az role assignment delete --subscription $docsSubscription --ids $id | Out-Null }
+    foreach ($id in $apps) { Invoke-Az ad app delete --id $id | Out-Null }
+    foreach ($id in $groups) { Invoke-Az ad group delete --group $id | Out-Null }
+    foreach ($name in $shared) { Invoke-Az group delete --subscription $SubscriptionId --name $name --yes | Out-Null }
+    foreach ($stage in $environments) { Invoke-Gh api --method DELETE "repos/$Repository/environments/$stage" | Out-Null }
+
+    Write-Host @"
+Done. Also:
+  - If you used Zammad, revoke the API token you created for this agent.
+  - Deleted app registrations keep their names for 30 days. To bootstrap again with the same prefix
+    sooner, delete them permanently (Entra ID > App registrations > Deleted applications).
+"@
+}
+
 $Location = $Location.ToLowerInvariant()
 $guid = '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
 Assert-Match 'SubscriptionId' $SubscriptionId $guid
@@ -149,6 +240,13 @@ try {
     if ((Invoke-Gh repo view $Repository --json viewerPermission --jq '.viewerPermission') -ne 'ADMIN') {
         throw "You need admin access to $Repository. Check 'gh auth status'."
     }
+    if ($Cleanup) {
+        # Entra commands act in the current subscription's tenant.
+        $previousSubscription = Invoke-Az account show --query id --output tsv
+        Invoke-Az account set --subscription $SubscriptionId | Out-Null
+        Invoke-Cleanup
+        return
+    }
     if ((Invoke-Gh api "repos/$Repository/actions/oidc/customization/sub" --jq '.use_default') -ne 'true') {
         throw "$Repository uses a custom OIDC subject template, which this script doesn't support."
     }
@@ -160,12 +258,7 @@ try {
     if (-not $ProdReviewer) { $ProdReviewer = Invoke-Gh api user --jq '.login' }
     $reviewerId = Invoke-Gh api "users/$ProdReviewer" --jq '.id'
 
-    foreach ($name in "rg-$Prefix-shared", "rg-$Prefix-test", "rg-$Prefix-prod") {
-        if ((Invoke-Az group exists --subscription $SubscriptionId --name $name) -eq 'true') {
-            $owner = Invoke-Az group show --subscription $SubscriptionId --name $name --query tags.repository --output tsv
-            if ($owner -ne $Repository) { throw "Resource group $name already exists and doesn't belong to this repository. Choose another -Prefix." }
-        }
-    }
+    $null = Get-OwnGroup
 
     $storageNote = 'none (the deployment creates one with fictional sample documents)'
     if ($DocsStorageAccountId) {

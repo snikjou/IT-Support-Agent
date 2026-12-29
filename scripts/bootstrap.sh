@@ -19,7 +19,9 @@ Usage: ./scripts/bootstrap.sh --subscription ID --location REGION [options]
   --grant-admin-consent           Grant tenant-wide consent to the web app permissions
   --grant-existing-storage-access Create the IT staff container and add role assignments on your storage account
   --skip-group-assignment         Don't assign groups to the apps (needed without Entra ID P1)
-  --plan                          Show what would be created in Azure and change nothing
+  --cleanup                       Remove what this script created outside the environment resource
+                                  groups. Run the Destroy workflow for test and prod first.
+  --plan                          Show what would be created or removed, and change nothing
   --yes                           Don't ask for confirmation
 
 It never reads your Zammad API token. See README.md for the permissions needed.
@@ -55,6 +57,118 @@ matches() {
 
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
+# Prints the resource groups with this prefix that exist. Stops if another repository owns one.
+own_groups() {
+  local group exists owner
+  for group in "rg-$prefix-shared" "rg-$prefix-test" "rg-$prefix-prod"; do
+    exists=$(azq group exists --subscription "$subscription" --name "$group")
+    if [[ $exists == true ]]; then
+      owner=$(azq group show --subscription "$subscription" --name "$group" --query tags.repository --output tsv)
+      [[ $(lower "$owner") == "$(lower "$repo")" ]] ||
+        die "Resource group $group already exists and doesn't belong to this repository. Choose another --prefix."
+      printf '%s\n' "$group"
+    fi
+  done
+}
+
+has_deployment() {
+  az deployment sub show --subscription "$subscription" --name "$1" >/dev/null 2>&1
+}
+
+# Removes what this script created. The environment resource groups are deleted by the Destroy workflow.
+remove_bootstrap() {
+  local foundation="it-support-$prefix-foundation-$location" entra="it-support-$prefix-entra-$location"
+  local owner existing storage apps='' groups='' principals=' ' stage name value id principal
+  local docs_sub='' lines assignments='' found_apps='' found_groups='' environments='' shared=''
+
+  has_deployment "$foundation" || die "No bootstrap with prefix $prefix in $location was found. Check --prefix and --location."
+  owner=$(azq deployment sub show --subscription "$subscription" --name "$foundation" --query properties.parameters.githubRepository.value --output tsv)
+  [[ $(lower "$owner") == "$(lower "$repo")" ]] || die "The bootstrap with prefix $prefix belongs to another repository. Nothing was changed."
+  existing=$(own_groups)
+  if [[ $'\n'$existing$'\n' == *$'\n'rg-$prefix-test$'\n'* || $'\n'$existing$'\n' == *$'\n'rg-$prefix-prod$'\n'* ]]; then
+    die 'Run the Destroy workflow for test and prod first. Nothing was changed.'
+  fi
+
+  storage=$storage_id
+  if [[ -z $storage ]]; then
+    storage=$(gh variable get DOCS_STORAGE_ACCOUNT_ID --env test --repo "$repo" 2>/dev/null | tr -d '\r') || storage=''
+  fi
+  if has_deployment "$entra"; then
+    for name in testClientId prodClientId; do
+      value=$(deployment_output "$entra" "$name")
+      apps+="${value:+$value }"
+    done
+    for name in usersGroupId itStaffGroupId; do
+      value=$(deployment_output "$entra" "$name")
+      groups+="${value:+$value }"
+    done
+  fi
+  if (($(wc -w <<<"$apps") < 2 || $(wc -w <<<"$groups") < 2)); then
+    echo "Warning: some Entra object IDs couldn't be read. Look for app registrations and groups named with '$prefix-' and delete them by hand." >&2
+  fi
+  for stage in "${stages[@]}"; do
+    value=$(deployment_output "$foundation" "${stage}SearchPrincipalId")
+    principals+="$value "
+    value=$(deployment_output "$foundation" "${stage}DeployPrincipalId")
+    principals+="$value "
+  done
+  principals+="$groups"
+
+  if [[ -n $storage ]]; then
+    IFS=/ read -r _ _ docs_sub _ <<<"$storage"
+    lines=$(azq role assignment list --all --subscription "$docs_sub" --query '[].[principalId, id]' --output tsv)
+    while IFS=$'\t' read -r principal id; do
+      if [[ -n $id && $principals == *" $principal "* && $(lower "$id") == "$(lower "$storage")/"* ]]; then
+        assignments+="$id "
+      fi
+    done <<<"$lines"
+  fi
+  for id in $apps; do
+    if az ad app show --id "$id" >/dev/null 2>&1; then found_apps+="$id "; fi
+  done
+  for id in $groups; do
+    if az ad group show --group "$id" >/dev/null 2>&1; then found_groups+="$id "; fi
+  done
+  for stage in "${stages[@]}"; do
+    if gh api "repos/$repo/environments/$stage" >/dev/null 2>&1; then environments+="$stage "; fi
+  done
+  if [[ $'\n'$existing$'\n' == *$'\n'rg-$prefix-shared$'\n'* ]]; then shared="rg-$prefix-shared"; fi
+
+  cat <<EOF
+
+Removes what bootstrap created for $repo with prefix $prefix:
+  Storage: $(wc -w <<<"$assignments" | tr -d ' ') role assignments on your storage account (the account and its documents stay)
+  Entra:   $(wc -w <<<"$found_apps" | tr -d ' ') app registrations and $(wc -w <<<"$found_groups" | tr -d ' ') groups
+  Azure:   $(wc -w <<<"$shared" | tr -d ' ') shared resource group, with the identities and container images
+  GitHub:  $(wc -w <<<"$environments" | tr -d ' ') environments, with their variables and secrets
+
+EOF
+  if [[ $plan == true ]]; then
+    echo 'Plan only: nothing was changed.'
+    return
+  fi
+  if [[ $yes != true ]]; then
+    read -r -p "Type $prefix to delete these: " value || value=''
+    if [[ $value != "$prefix" ]]; then
+      echo 'Cancelled.'
+      return
+    fi
+  fi
+
+  for id in $assignments; do az role assignment delete --subscription "$docs_sub" --ids "$id"; done
+  for id in $found_apps; do az ad app delete --id "$id"; done
+  for id in $found_groups; do az ad group delete --group "$id"; done
+  if [[ -n $shared ]]; then az group delete --subscription "$subscription" --name "$shared" --yes; fi
+  for stage in $environments; do gh api --method DELETE "repos/$repo/environments/$stage" >/dev/null; done
+
+  cat <<'EOF'
+Done. Also:
+  - If you used Zammad, revoke the API token you created for this agent.
+  - Deleted app registrations keep their names for 30 days. To bootstrap again with the same prefix
+    sooner, delete them permanently (Entra ID > App registrations > Deleted applications).
+EOF
+}
+
 subscription=''
 location=''
 repo=''
@@ -68,6 +182,7 @@ retention=30
 consent=false
 grant_storage=false
 skip_groups=false
+remove=false
 plan=false
 yes=false
 
@@ -76,6 +191,7 @@ while (($#)); do
     --grant-admin-consent) consent=true ;;
     --grant-existing-storage-access) grant_storage=true ;;
     --skip-group-assignment) skip_groups=true ;;
+    --cleanup) remove=true ;;
     --plan) plan=true ;;
     --yes) yes=true ;;
     -h | --help)
@@ -186,6 +302,13 @@ matches "$repo" '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$' || die 'Invalid value for --re
 repo=$(ghq repo view "$repo" --json nameWithOwner --jq .nameWithOwner)
 permission=$(ghq repo view "$repo" --json viewerPermission --jq .viewerPermission)
 [[ $permission == ADMIN ]] || die "You need admin access to $repo. Check 'gh auth status'."
+if [[ $remove == true ]]; then
+  # Entra commands act in the current subscription's tenant.
+  previous_subscription=$(azq account show --query id --output tsv)
+  az account set --subscription "$subscription"
+  remove_bootstrap
+  exit 0
+fi
 use_default=$(ghq api "repos/$repo/actions/oidc/customization/sub" --jq .use_default)
 [[ $use_default == true ]] || die "$repo uses a custom OIDC subject template, which this script doesn't support."
 subject_prefix=$(ghq api "repos/$repo/actions/oidc/customization/sub" --jq .sub_claim_prefix)
@@ -199,14 +322,7 @@ fi
 reviewer_id=$(ghq api "users/$reviewer" --jq .id)
 matches "$reviewer_id" '^[0-9]+$' || die "Could not look up the GitHub user $reviewer."
 
-for group in "rg-$prefix-shared" "rg-$prefix-test" "rg-$prefix-prod"; do
-  exists=$(azq group exists --subscription "$subscription" --name "$group")
-  if [[ $exists == true ]]; then
-    owner=$(azq group show --subscription "$subscription" --name "$group" --query tags.repository --output tsv)
-    [[ $(lower "$owner") == "$(lower "$repo")" ]] ||
-      die "Resource group $group already exists and doesn't belong to this repository. Choose another --prefix."
-  fi
-done
+own_groups >/dev/null
 
 storage_note='none (the deployment creates one with fictional sample documents)'
 if [[ -n $storage_id ]]; then
