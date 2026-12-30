@@ -20,6 +20,7 @@ from opentelemetry.trace import SpanKind, Status, StatusCode
 
 CONNECTION_SETTING = "APPLICATIONINSIGHTS_CONNECTION_STRING"
 KNOWLEDGE_SERVER = "knowledge-base"
+SERVICE_NAME = "it-support-web"
 # The exporter's own usage reporting and remote configuration, which this app doesn't need.
 EXPORTER_EXTRAS = (
     "APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL",
@@ -46,7 +47,7 @@ def configure(env: Mapping[str, str]) -> None:
         connection_string=env[CONNECTION_SETTING],
         credential=ManagedIdentityCredential(client_id=env["AZURE_CLIENT_ID"]),
     )
-    provider = TracerProvider(resource=Resource.create({"service.name": "it-support-web"}))
+    provider = TracerProvider(resource=Resource.create({"service.name": SERVICE_NAME}))
     provider.add_span_processor(BatchSpanProcessor(exporter))
     use(provider)
 

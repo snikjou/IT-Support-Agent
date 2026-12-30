@@ -13,6 +13,7 @@ var tables = [
   'AppDependencies'
   'AppEvents'
   'AppExceptions'
+  'AppGenAIContent'
   'AppMetrics'
   'AppPageViews'
   'AppPerformanceCounters'
