@@ -1,7 +1,8 @@
-"""Rollback and destroy, with the Azure calls faked."""
+"""Rollback, destroy and the server trace check, with the Azure calls faked."""
 
 import json
 
+import check_traces
 import destroy
 import pytest
 import rollback
@@ -173,3 +174,49 @@ def test_destroy_refuses_to_delete_what_it_didnt_create(cloud, change, docs):
         run_destroy(docs=docs)
 
     assert not cloud["deleted"]
+
+
+@pytest.mark.parametrize(
+    ("target", "rows", "failure"),
+    [
+        ("appi", 0, None),
+        ("appi", 3, "sent traces"),
+        ("other", 0, "another Application Insights"),
+    ],
+    ids=["no-export", "server-traces", "other-insights"],
+)
+def test_the_deploy_fails_when_agent_service_exports_traces(
+    monkeypatch, tmp_path, target, rows, failure
+):
+    group = "/subscriptions/s/resourceGroups/rg"
+    outputs = {
+        "projectId": f"{group}/providers/Microsoft.CognitiveServices/accounts/a/projects/p",
+        "projectEndpoint": "https://x/api/projects/p",
+        "appInsightsName": "appi",
+        "zammadMcpName": "",
+    }
+    path = tmp_path / "outputs.json"
+    path.write_text(json.dumps({name: {"value": value} for name, value in outputs.items()}))
+    component = f"{group}/providers/Microsoft.Insights/components/{target}"
+    connection = {"properties": {"category": "AppInsights", "target": component}}
+
+    def request(method, url, token, body=None, **_):
+        if "/connections?" in url:
+            return {"value": [connection]}
+        if "/responses?" in url:
+            return {"status": "completed"}
+        if url.endswith("/query"):
+            return {"tables": [{"rows": [[rows]]}]}
+        return {"properties": {"WorkspaceResourceId": "/w", "customerId": "id"}}
+
+    monkeypatch.setattr(check_traces, "json_request", request)
+    monkeypatch.setattr(check_traces, "get_token", lambda _: "token")
+    monkeypatch.setattr(check_traces.time, "sleep", lambda _: None)
+    monkeypatch.setattr(check_traces, "WAIT_SECONDS", 0.05)
+    monkeypatch.setattr("sys.argv", ["check_traces.py", "--outputs", str(path)])
+
+    if failure:
+        with pytest.raises(SystemExit, match=failure):
+            check_traces.main()
+    else:
+        check_traces.main()

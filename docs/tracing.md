@@ -46,6 +46,9 @@ rows have no duration of their own. Retrieval time is part of `agent.respond`.
 
 ## What is never recorded
 
+These apply to the web app's traces, the only ones this repo sends. Foundry's own are covered
+[below](#foundry-traces).
+
 - Questions, answers, ticket titles and descriptions, tool arguments and tool results.
 - Tokens, the ticket assertion, sign-in codes, request URLs and headers.
 - Who the user is.
@@ -55,10 +58,30 @@ Nothing is instrumented automatically: the app writes each span and attribute it
 [`src/app/tracing.py`](../src/app/tracing.py). Tests plant marker strings in questions, answers,
 tickets, tokens and errors, and fail if one reaches a span.
 
-Application Insights is deliberately **not** connected to the Foundry project. A connected project
-records prompts, answers and tool data on the server side, whatever this app does, so the Foundry
-portal shows no traces. Foundry Agent Service still stores conversation history as part of the
-service.
+## Foundry traces
+
+Application Insights is deliberately **not** connected to the Foundry project, so the portal's
+**Traces** tab stays empty. Once it's connected, Agent Service records traces of its own, whatever
+this app does. In a test of this agent with marker strings:
+
+- Questions, answers, tool definitions, tool arguments and tool results, including retrieved
+  passages, were recorded, in the `AppGenAIContent` table and in `gen_ai.*` properties of
+  `AppDependencies`.
+- The search token and the ticket assertion that the app passes to the agent were not. Check again
+  after changes to Agent Service or the agent.
+
+Connecting it can't meet the rule that message content isn't captured, so don't, even if the portal
+offers to. If the tab warns that an instrumentation key with local authentication off isn't
+supported, don't switch the connection to the project's managed identity or turn local
+authentication on: delete the Application Insights connection in the project's connected resources.
+As it stands, nothing is exported, because the project's identity has no role on Application
+Insights. Don't give it **Monitoring Metrics Publisher**.
+
+Every deployment checks this after the smoke test:
+[`scripts/check_traces.py`](../scripts/check_traces.py) asks the agent one question and fails if
+anything but the web app wrote a trace, or if the project sends its traces to another Application
+Insights, which the check couldn't see. Foundry Agent Service still stores conversation history as
+part of the service.
 
 ## Who can read traces
 
