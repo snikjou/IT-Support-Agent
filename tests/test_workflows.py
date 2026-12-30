@@ -77,6 +77,29 @@ def test_azure_workflows_check_masking_before_using_identifiers(name):
             assert name in steps[guard]["run"]
 
 
+def token_resources():
+    """Every resource that the deployment scripts and permission tests request a token for."""
+    resources = set()
+    for path in [*(ROOT / "scripts").glob("*.py"), *(ROOT / "tests" / "e2e").glob("*.py")]:
+        text = path.read_text()
+        constants = dict(re.findall(r'^(\w+) = "(https://[^"]+)"', text, re.MULTILINE))
+        for argument in re.findall(r"(?<!def )\bget_token\(([^)]+)\)", text):
+            resources.add(constants.get(argument, argument.strip('"')))
+    return resources
+
+
+@pytest.mark.parametrize("job", ["test", "production"])
+def test_deploy_fetches_every_token_while_the_sign_in_is_fresh(job):
+    steps = load(WORKFLOW_DIR / "deploy.yml")["jobs"][job]["steps"]
+    login = next(i for i, s in enumerate(steps) if s.get("uses", "").startswith("azure/login@"))
+
+    fetched = set(steps[login + 1]["run"].replace(";", " ").split())
+
+    resources = token_resources()
+    assert resources
+    assert resources <= fetched
+
+
 def test_production_waits_for_the_evaluation_and_the_reviewer():
     jobs = load(WORKFLOW_DIR / "deploy.yml")["jobs"]
 

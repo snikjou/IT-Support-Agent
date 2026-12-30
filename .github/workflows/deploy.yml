@@ -135,6 +135,16 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
+      # GitHub's sign-in assertion expires after five minutes, and Bicep can take longer. After that, only the
+      # tokens already in the Azure CLI's cache work, so fetch every one the later steps need now.
+      - &fetch_tokens
+        name: Fetch access tokens
+        run: |
+          for resource in https://management.azure.com https://search.azure.com https://ai.azure.com \
+            https://api.loganalytics.io https://storage.azure.com; do
+            az account get-access-token --resource "$resource" --output none --only-show-errors
+          done
+
       - &install_bicep
         name: Install Bicep
         run: |
@@ -382,6 +392,7 @@ jobs:
       - *load_settings
       - *check_settings
       - *azure_login
+      - *fetch_tokens
       - *install_bicep
 
       # Job outputs can't carry masked values, so only the digest comes from test.
