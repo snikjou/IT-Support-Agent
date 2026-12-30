@@ -177,16 +177,16 @@ def test_destroy_refuses_to_delete_what_it_didnt_create(cloud, change, docs):
 
 
 @pytest.mark.parametrize(
-    ("target", "rows", "failure"),
+    ("connected", "rows", "failure"),
     [
-        ("appi", 0, None),
-        ("appi", 3, "sent traces"),
-        ("other", 0, "another Application Insights"),
+        (False, 0, None),
+        (False, 3, "sent traces"),
+        (True, 0, "is connected to Application Insights"),
     ],
-    ids=["no-export", "server-traces", "other-insights"],
+    ids=["no-export", "server-traces", "connected"],
 )
 def test_the_deploy_fails_when_agent_service_exports_traces(
-    monkeypatch, tmp_path, target, rows, failure
+    monkeypatch, tmp_path, connected, rows, failure
 ):
     group = "/subscriptions/s/resourceGroups/rg"
     outputs = {
@@ -197,11 +197,12 @@ def test_the_deploy_fails_when_agent_service_exports_traces(
     }
     path = tmp_path / "outputs.json"
     path.write_text(json.dumps({name: {"value": value} for name, value in outputs.items()}))
-    component = f"{group}/providers/Microsoft.Insights/components/{target}"
-    connection = {"properties": {"category": "AppInsights", "target": component}}
+    connection = {"properties": {"category": "AppInsights" if connected else "CognitiveSearch"}}
 
     def request(method, url, token, body=None, **_):
         if "/connections?" in url:
+            return {"value": [], "nextLink": "https://next-page"}
+        if url == "https://next-page":
             return {"value": [connection]}
         if "/responses?" in url:
             return {"status": "completed"}

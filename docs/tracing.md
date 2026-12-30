@@ -71,17 +71,17 @@ this app does. In a test of this agent with marker strings:
   after changes to Agent Service or the agent.
 
 Connecting it can't meet the rule that message content isn't captured, so don't, even if the portal
-offers to. If the tab warns that an instrumentation key with local authentication off isn't
-supported, don't switch the connection to the project's managed identity or turn local
-authentication on: delete the Application Insights connection in the project's connected resources.
-As it stands, nothing is exported, because the project's identity has no role on Application
-Insights. Don't give it **Monitoring Metrics Publisher**.
+offers to. If it's already connected, delete the Application Insights connection in the project's
+connected resources. This keeps the Application Insights resource and the web app's traces. That's
+also the answer when the tab warns that an instrumentation key with local authentication off isn't
+supported: don't switch the connection to the project's managed identity or turn local
+authentication on. If the project's identity was given **Monitoring Metrics Publisher** for the
+connection, remove that role too.
 
 Every deployment checks this after the smoke test:
-[`scripts/check_traces.py`](../scripts/check_traces.py) asks the agent one question and fails if
-anything but the web app wrote a trace, or if the project sends its traces to another Application
-Insights, which the check couldn't see. Foundry Agent Service still stores conversation history as
-part of the service.
+[`scripts/check_traces.py`](../scripts/check_traces.py) fails if the project is connected to any
+Application Insights. It then asks the agent one question and fails if anything but the web app
+wrote a trace. Foundry Agent Service still stores conversation history as part of the service.
 
 ## Who can read traces
 

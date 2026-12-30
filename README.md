@@ -392,7 +392,7 @@ confirmation are enforced in code.
 | Deploy fails with "Logs would show these variables" or "MCP_HTTP_TOKEN secret is missing" | Rerun bootstrap |
 | Deploy fails on model quota | Request quota, or choose another `-Location` and rerun bootstrap with a new `-Prefix` |
 | Smoke test says the Zammad MCP server is unreachable or lacks tools | Read the logs of `ca-<prefix>-mcp-<env>` |
-| Deploy fails because Foundry Agent Service sent traces | Delete the Application Insights connection of the Foundry project ([why](docs/tracing.md#foundry-traces)) |
+| Deploy fails at the trace check: the Foundry project is connected to Application Insights, or Agent Service sent traces | Delete the Application Insights connection of the Foundry project ([why](docs/tracing.md#foundry-traces)) |
 | Ticket tools say your account wasn't found | The user needs a Zammad account whose login or email is their Entra user principal name |
 | Evaluation is blocked because questions aren't "approved" | [Approve the questions](#evaluation) |
 | Production never starts | Approve the run ([releases](#releases)); a blocked evaluation stops it |

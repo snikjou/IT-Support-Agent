@@ -37,17 +37,14 @@ def insights_id(outputs: dict) -> str:
 
 
 def check_connections(outputs: dict) -> None:
-    """A connection to another Application Insights would send traces where the query can't look."""
     url = f"{ARM}{outputs['projectId']}/connections?api-version=2026-11-01"
-    expected = insights_id(outputs).lower()
-    elsewhere = [
-        connection
-        for connection in json_request("GET", url, get_token(ARM))["value"]
-        if connection["properties"]["category"] == "AppInsights"
-        and connection["properties"]["target"].lower() != expected
-    ]
-    if elsewhere:
-        raise SystemExit(f"The Foundry project sends traces to another Application Insights. {FIX}")
+    token = get_token(ARM)
+    # ARM can return an empty page with a link to the next one.
+    while url:
+        page = json_request("GET", url, token)
+        if any(item["properties"]["category"] == "AppInsights" for item in page["value"]):
+            raise SystemExit(f"The Foundry project is connected to Application Insights. {FIX}")
+        url = page.get("nextLink")
 
 
 def workspace_id(outputs: dict) -> str:
